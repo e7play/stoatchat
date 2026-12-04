@@ -393,6 +393,50 @@ impl<'a> Rooms<'a> {
         Ok(())
     }
 
+    /// Join by invite code (the code alone proves access; room id comes from the invite).
+    pub async fn join_with_code(&self, user: &User, code: &str) -> Result<RoomView, String> {
+        let invite: RoomInvite = self
+            .store
+            .get(COL_INVITES, code)
+            .await?
+            .ok_or_else(|| "邀请码无效".to_string())?;
+        if let Some(expires) = invite.expires_at.as_deref() {
+            if parse_iso(expires).map(std::time::SystemTime::from).map(|t| t.elapsed().is_err()).unwrap_or(true) {
+                return Err("邀请码已过期".into());
+            }
+        }
+        let view = self.join(user, &invite.room_id, Some(code)).await?;
+        let mut invite = invite;
+        invite.uses += 1;
+        self.store.put(COL_INVITES, &invite.code, &invite).await?;
+        Ok(view)
+    }
+
+    /// Resolve an invite code to its room (for the "join via code" page).
+    pub async fn resolve_invite(&self, code: &str) -> Result<RoomView, String> {
+        let invite: RoomInvite = self
+            .store
+            .get(COL_INVITES, code)
+            .await?
+            .ok_or_else(|| "邀请码无效".to_string())?;
+        let room = self.active_room(&invite.room_id).await?;
+        self.view(&room).await
+    }
+
+    /// Create an invite for a room (members only).
+    pub async fn invite(&self, user: &User, room_id: &str, max_uses: Option<u32>) -> Result<RoomInvite, String> {
+        let room = self.active_room(room_id).await?;
+        let is_member = self
+            .store
+            .get::<RoomMember>(COL_MEMBERS, &member_key(&room.id, &user.id))
+            .await?
+            .is_some();
+        if !is_member && !crate::commands::is_admin(&user.id) {
+            return Err("只有房间成员能生成邀请".into());
+        }
+        create_invite(self.store, &room, &user.id, max_uses).await
+    }
+
     pub async fn join_bundle(&self, user: &User, room_id: &str) -> Result<JoinBundle, String> {
         let room = self.active_room(room_id).await?;
         self.store

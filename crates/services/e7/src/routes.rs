@@ -175,6 +175,51 @@ pub async fn leave_room(
     Ok(Json("ok"))
 }
 
+#[derive(rocket::serde::Deserialize, Default)]
+pub struct InviteBody {
+    #[serde(default)]
+    pub max_uses: Option<u32>,
+}
+
+#[post("/rooms/<target>/invites", data = "<data>")]
+pub async fn create_invite(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    target: &str,
+    data: Option<Json<InviteBody>>,
+) -> Result<Json<crate::rooms::RoomInvite>> {
+    let store = store(db)?;
+    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
+    let max_uses = data.and_then(|d| d.into_inner().max_uses);
+    rooms.invite(&user, target, max_uses).await.map(Json).map_err(invalid)
+}
+
+#[get("/rooms/invite/<code>")]
+pub async fn resolve_invite(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    _user: User,
+    code: &str,
+) -> Result<Json<RoomView>> {
+    let store = store(db)?;
+    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
+    rooms.resolve_invite(code).await.map(Json).map_err(invalid)
+}
+
+// PUT so it does not collide with POST /rooms/<target>/invites.
+#[put("/rooms/join/<code>")]
+pub async fn join_with_code(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    code: &str,
+) -> Result<Json<RoomView>> {
+    let store = store(db)?;
+    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
+    rooms.join_with_code(&user, code).await.map(Json).map_err(invalid)
+}
+
 /// What the launcher needs to join the room's network.
 #[get("/rooms/<target>/members/@me/join-bundle")]
 pub async fn join_bundle(
@@ -225,6 +270,9 @@ pub fn routes() -> Vec<rocket::Route> {
         leave_room,
         join_bundle,
         heartbeat,
+        create_invite,
+        resolve_invite,
+        join_with_code,
         runtime_manifest,
     ]
 }
