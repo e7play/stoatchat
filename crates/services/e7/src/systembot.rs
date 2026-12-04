@@ -121,33 +121,88 @@ pub async fn on_friend_added(db: &Database, amqp: &AMQP, user: &User) -> Result<
 
 /// Execute a command and produce the reply text.
 pub async fn handle(
-    _db: &Database,
+    db: &Database,
+    amqp: &AMQP,
+    store: &crate::store::Store,
     command: &crate::commands::ApplicationCommand,
     data: &crate::commands::InteractionData,
-    requester_id: &str,
-) -> Result<String> {
+    requester: &User,
+) -> Result<Result<String, String>> {
+    // Outer Err = transport failure; inner Err = message to show the user in the DM.
+    use revolt_rooms::commands::Command;
+    let args = || {
+        data.option("args")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let run = |parsed: Command| async move {
+        crate::admin::execute(store, db, amqp, parsed, requester).await
+    };
+    let invalid = |e: String| create_error!(FailedValidation { error: e });
+
     match command.id {
         "help" => {
             let mut out = String::from("**可用命令**\n");
-            for cmd in crate::commands::visible(requester_id) {
+            for cmd in crate::commands::visible(&requester.id) {
                 out.push_str(&format!("/{} — {}\n", cmd.name, cmd.description));
             }
-            Ok(out)
+            out.push_str("\n任何人都能用 /node offer udp://ip:11010 --name 名字 --region cn 贡献社区节点；/node list 查看全部节点。");
+            Ok(Ok(out))
+        }
+        "room" => {
+            let rooms = crate::rooms::Rooms { store, db, amqp };
+            let action = data.option("action").and_then(|v| v.as_str()).unwrap_or("list");
+            let views = if action == "public" {
+                rooms.public_list().await
+            } else {
+                rooms.mine(requester).await
+            }
+            .map_err(invalid)?;
+            if views.is_empty() {
+                return Ok(Ok(if action == "public" {
+                    "还没有公开房间。去网页端「房间 → 创建房间」开一个吧。".into()
+                } else {
+                    "你还没有加入任何房间。".into()
+                }));
+            }
+            let mut out = String::new();
+            for v in views {
+                let scope = match &v.room.scope {
+                    crate::rooms::Scope::Public => "🌍 公开".to_string(),
+                    crate::rooms::Scope::Invite => "🔒 仅邀请".to_string(),
+                    crate::rooms::Scope::Server { server, .. } => format!("🖥️ 服务器 {server}"),
+                };
+                out.push_str(&format!(
+                    "• **{}** {} · {} · {} · {}/{} 人 · 节点 {}\n",
+                    v.room.name,
+                    v.room.id,
+                    v.node.kind.as_str(),
+                    scope,
+                    v.members.len(),
+                    v.room.max_members,
+                    v.node.name
+                ));
+            }
+            Ok(Ok(out))
         }
         "node" => {
-            let action = data
-                .option("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            match action {
-                "status" => Ok("节点管理（/node add · list · test）在 IF2 开放，当前实例还没有配置任何节点。".to_string()),
-                other => Err(create_error!(FailedValidation {
-                    error: format!("unknown action {other:?}")
-                })),
-            }
+            let action = data.option("action").and_then(|v| v.as_str()).unwrap_or_default();
+            let line = if action == "status" { "list".to_string() } else { format!("{action} {}", args()) };
+            Ok(match revolt_rooms::commands::parse_node(&line) {
+                Ok(parsed) => run(parsed).await,
+                Err(usage) => Err(usage),
+            })
         }
-        other => Err(create_error!(FailedValidation {
-            error: format!("unknown command {other:?}")
-        })),
+        "runtime" => {
+            let action = data.option("action").and_then(|v| v.as_str()).unwrap_or_default();
+            let line = format!("{action} {}", args());
+            Ok(match revolt_rooms::commands::parse_runtime(&line) {
+                Ok(parsed) => run(parsed).await,
+                Err(usage) => Err(usage),
+            })
+        }
+        other => Err(invalid(format!("unknown command {other:?}"))),
     }
 }

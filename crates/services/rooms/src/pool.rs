@@ -1,7 +1,10 @@
 //! /24 subnet allocation out of a configured pool ("10.127.0.0/16" -> 256 rooms).
 
-use std::collections::HashSet;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Pools shared by CIDR so every provider handing out the same pool sees one allocator.
+static SHARED: OnceLock<Mutex<HashMap<String, Arc<SubnetPool>>>> = OnceLock::new();
 
 pub struct SubnetPool {
     base: u32,
@@ -26,6 +29,18 @@ impl SubnetPool {
             prefix,
             used: Mutex::new(HashSet::new()),
         })
+    }
+
+    /// Get (or create) the shared pool for a CIDR.
+    pub fn shared(cidr: &str) -> Result<Arc<Self>, String> {
+        let registry = SHARED.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut pools = registry.lock().map_err(|_| "pool registry poisoned".to_string())?;
+        if let Some(pool) = pools.get(cidr) {
+            return Ok(pool.clone());
+        }
+        let pool = Arc::new(Self::new(cidr)?);
+        pools.insert(cidr.to_string(), pool.clone());
+        Ok(pool)
     }
 
     fn count(&self) -> u32 {

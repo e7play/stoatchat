@@ -1,4 +1,4 @@
-//! HTTP surface of the interaction framework, mounted by delta at "/".
+//! HTTP surface: interactions, rooms, runtime manifest. Mounted by delta at "/".
 
 use rocket::serde::json::Json;
 use rocket::State;
@@ -8,12 +8,26 @@ use revolt_database::util::reference::Reference;
 use revolt_database::{Channel, Database, User, AMQP};
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
 use revolt_result::{create_error, Result};
+use revolt_rooms::model::RuntimeEntry;
 
 use crate::commands::{self, ApplicationCommand, InteractionRequest, InteractionResponse};
+use crate::rooms::{CreateRoom, Heartbeat, JoinBody, RoomView};
+use crate::store::Store;
 use crate::systembot;
 
+fn invalid(error: String) -> revolt_result::Error {
+    create_error!(FailedValidation { error })
+}
+
+fn store(db: &State<Database>) -> Result<Store> {
+    Store::new(db).ok_or_else(|| create_error!(InternalError))
+}
+
+// ---------------------------------------------------------------------------
+// Interactions
+
 /// Commands available to the caller for a given bot.
-/// Only the system bot has commands in IF1; other bots get an empty list.
+/// Only the system bot has commands for now; other bots get an empty list.
 #[get("/bots/<target>/commands")]
 pub async fn list_commands(
     db: &State<Database>,
@@ -47,7 +61,7 @@ pub async fn create_interaction(
     let permissions = calculate_channel_permissions(&mut query).await;
     permissions.throw_if_lacking_channel_permission(ChannelPermission::SendMessage)?;
 
-    // IF1: the only command owner is the system bot, and only inside its DM.
+    // The only command owner is the system bot, and only inside its DM.
     let system = systembot::ensure(db).await?;
     let in_system_dm = matches!(
         &channel,
@@ -67,7 +81,11 @@ pub async fn create_interaction(
         }))?;
     let command = commands::find(&key, &user.id).ok_or_else(|| create_error!(NotFound))?;
 
-    let reply = systembot::handle(db, command, &data.data, &user.id).await?;
+    let reply = match systembot::handle(db, amqp, &store(db)?, command, &data.data, &user).await? {
+        Ok(reply) => reply,
+        // Usage / permission problems are answered in the DM, not as an HTTP error.
+        Err(problem) => format!("⚠️ {problem}"),
+    };
     systembot::send_text(db, amqp, &system, &channel, reply).await?;
 
     Ok(Json(InteractionResponse {
@@ -76,7 +94,137 @@ pub async fn create_interaction(
     }))
 }
 
+// ---------------------------------------------------------------------------
+// Rooms
+
+#[get("/rooms")]
+pub async fn my_rooms(db: &State<Database>, amqp: &State<AMQP>, user: User) -> Result<Json<Vec<RoomView>>> {
+    let store = store(db)?;
+    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
+    rooms.mine(&user).await.map(Json).map_err(invalid)
+}
+
+#[get("/rooms/public")]
+pub async fn public_rooms(db: &State<Database>, amqp: &State<AMQP>) -> Result<Json<Vec<RoomView>>> {
+    let store = store(db)?;
+    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
+    rooms.public_list().await.map(Json).map_err(invalid)
+}
+
+#[post("/rooms", data = "<data>")]
+pub async fn create_room(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    data: Json<CreateRoom>,
+) -> Result<Json<RoomView>> {
+    let store = store(db)?;
+    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
+    rooms.create(&user, data.into_inner()).await.map(Json).map_err(invalid)
+}
+
+#[get("/rooms/<target>")]
+pub async fn get_room(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    target: &str,
+) -> Result<Json<RoomView>> {
+    let store = store(db)?;
+    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
+    rooms.get(&user, target).await.map(Json).map_err(invalid)
+}
+
+#[delete("/rooms/<target>")]
+pub async fn close_room(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    target: &str,
+) -> Result<Json<&'static str>> {
+    let store = store(db)?;
+    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
+    rooms.close(&user, target).await.map_err(invalid)?;
+    Ok(Json("ok"))
+}
+
+#[put("/rooms/<target>/members/@me", data = "<data>")]
+pub async fn join_room(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    target: &str,
+    data: Option<Json<JoinBody>>,
+) -> Result<Json<RoomView>> {
+    let store = store(db)?;
+    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
+    let code = data.and_then(|d| d.into_inner().code);
+    rooms.join(&user, target, code.as_deref()).await.map(Json).map_err(invalid)
+}
+
+#[delete("/rooms/<target>/members/@me")]
+pub async fn leave_room(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    target: &str,
+) -> Result<Json<&'static str>> {
+    let store = store(db)?;
+    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
+    rooms.leave(&user, target).await.map_err(invalid)?;
+    Ok(Json("ok"))
+}
+
+/// What the launcher needs to join the room's network.
+#[get("/rooms/<target>/members/@me/join-bundle")]
+pub async fn join_bundle(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    target: &str,
+) -> Result<Json<revolt_rooms::model::JoinBundle>> {
+    let store = store(db)?;
+    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
+    rooms.join_bundle(&user, target).await.map(Json).map_err(invalid)
+}
+
+#[put("/rooms/<target>/members/@me/heartbeat", data = "<data>")]
+pub async fn heartbeat(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    target: &str,
+    data: Json<Heartbeat>,
+) -> Result<Json<&'static str>> {
+    let store = store(db)?;
+    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
+    rooms.heartbeat(&user, target, data.into_inner()).await.map_err(invalid)?;
+    Ok(Json("ok"))
+}
+
+// ---------------------------------------------------------------------------
+// Runtime manifest (launcher)
+
+#[get("/e7/runtime/manifest?<platform>")]
+pub async fn runtime_manifest(db: &State<Database>, platform: &str) -> Result<Json<Vec<RuntimeEntry>>> {
+    let store = store(db)?;
+    crate::admin::runtime_manifest(&store, platform).await.map(Json).map_err(invalid)
+}
+
 /// Rocket routes to mount at "/".
 pub fn routes() -> Vec<rocket::Route> {
-    routes![list_commands, create_interaction]
+    routes![
+        list_commands,
+        create_interaction,
+        my_rooms,
+        public_rooms,
+        create_room,
+        get_room,
+        close_room,
+        join_room,
+        leave_room,
+        join_bundle,
+        heartbeat,
+        runtime_manifest,
+    ]
 }

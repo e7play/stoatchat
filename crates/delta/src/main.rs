@@ -75,6 +75,13 @@ pub async fn web() -> Rocket<Build> {
     if let Err(error) = revolt_e7::systembot::ensure(&db).await {
         log::error!("failed to ensure @systembot: {error:?}");
     }
+    // e7: our collections (rooms / providers / runtimes) + relay node health loop.
+    if let Some(store) = revolt_e7::store::Store::new(&db) {
+        if let Err(error) = store.init().await {
+            log::error!("e7 store init failed: {error}");
+        }
+        tokio::spawn(revolt_e7::admin::health_loop(store, db.clone(), amqp.clone()));
+    }
 
     // Configure Rocket
     let rocket = rocket::build();

@@ -13,13 +13,33 @@ serde_json = { workspace = true }
 # ID / key generation
 ulid = { workspace = true }
 nanoid = { workspace = true }
+rand = { workspace = true }
+
+# Storage (our own collections in the Stoat database)
+mongodb = { workspace = true }
+bson = { workspace = true }
+futures = { workspace = true }
+
+# Secrets at rest
+aes-gcm = { workspace = true }
+base64 = { workspace = true }
+
+# HTTP (geo lookup for /node test)
+reqwest = { workspace = true, features = ["json"] }
 
 # Utility
 log = { workspace = true }
 once_cell = { workspace = true }
 
+# Async
+tokio = { workspace = true, features = ["net", "time", "macros", "rt"] }
+iso8601-timestamp = { workspace = true }
+
 # Web
 rocket = { workspace = true, features = ["json"] }
+
+# Ours
+revolt-rooms = { workspace = true }
 
 # Core
 revolt-database = { workspace = true, features = [

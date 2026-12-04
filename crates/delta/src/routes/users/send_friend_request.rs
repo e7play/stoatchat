@@ -30,6 +30,11 @@ pub async fn send_friend_request(
 
         // e7: the official @systembot accepts immediately and says hello.
         if revolt_e7::systembot::is_system(&target) {
+            // The welcome DM is what creates the channel; if it exists we already greeted.
+            let already = db
+                .find_direct_message_channel(&user.id, &target.id)
+                .await
+                .is_ok();
             user.apply_relationship(
                 db,
                 &mut target,
@@ -37,7 +42,9 @@ pub async fn send_friend_request(
                 revolt_database::RelationshipStatus::Friend,
             )
             .await?;
-            revolt_e7::systembot::on_friend_added(db, amqp, &user).await?;
+            if !already {
+                revolt_e7::systembot::on_friend_added(db, amqp, &user).await?;
+            }
             return Ok(Json(target.into(db, &user).await));
         }
 

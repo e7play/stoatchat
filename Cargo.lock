@@ -7644,16 +7644,26 @@ dependencies = [
 name = "revolt-e7"
 version = "0.16.0"
 dependencies = [
+ "aes-gcm",
+ "base64 0.21.7",
+ "bson",
+ "futures",
+ "iso8601-timestamp",
  "log",
+ "mongodb",
  "nanoid",
  "once_cell",
+ "rand 0.8.6",
+ "reqwest 0.13.4",
  "revolt-database",
  "revolt-models",
  "revolt-permissions",
  "revolt-result",
+ "revolt-rooms",
  "rocket",
  "serde",
  "serde_json",
+ "tokio",
  "ulid",
 ]
 

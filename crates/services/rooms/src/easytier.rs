@@ -19,6 +19,14 @@ pub struct EasyTierProvider {
     pool: Arc<SubnetPool>,
 }
 
+/// Subnet pool a node hands out: first configured, else the default /16.
+pub fn rooms_default_pool_cidr(node: &Node) -> String {
+    node.subnet_pool
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "10.127.0.0/16".to_string())
+}
+
 impl EasyTierProvider {
     pub fn new(node: Node, pool: Arc<SubnetPool>) -> Self {
         Self { node, pool }
@@ -128,6 +136,7 @@ impl NetworkProvider for EasyTierProvider {
             network_secret: nanoid::nanoid!(32),
             subnet: Some(subnet),
             provider_ref: None,
+            pool_cidr: Some(rooms_default_pool_cidr(&self.node)),
             peers: if region_peers.is_empty() {
                 self.node.peers.clone()
             } else {

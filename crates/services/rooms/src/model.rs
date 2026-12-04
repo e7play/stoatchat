@@ -86,6 +86,12 @@ pub struct Node {
     pub health: Option<NodeHealth>,
     #[serde(default)]
     pub is_default: bool,
+    /// Consecutive failed health probes (auto-disable at 3).
+    #[serde(default)]
+    pub failures: u32,
+    /// Last successful /node test; approve requires one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tested_at: Option<String>,
     pub created_at: String,
 }
 
@@ -107,6 +113,8 @@ impl Node {
             bandwidth: None,
             health: None,
             is_default: false,
+            failures: 0,
+            tested_at: None,
             created_at: iso8601_timestamp::Timestamp::now_utc().to_string(),
         }
     }
@@ -143,6 +151,9 @@ pub struct NetworkHandle {
     pub subnet: Option<String>,
     /// Headscale user id, if any.
     pub provider_ref: Option<String>,
+    /// Subnet pool this network was carved from ("10.127.0.0/16"), for restart resync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_cidr: Option<String>,
     /// Peers from the room's region (official first), passed to --peers.
     #[serde(default)]
     pub peers: Vec<String>,
@@ -281,6 +292,7 @@ mod tests {
             network_secret: "s".into(),
             subnet: Some("10.127.42.0/24".into()),
             provider_ref: None,
+            pool_cidr: None,
             peers: vec![],
             assigned: vec![],
         };

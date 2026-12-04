@@ -45,25 +45,73 @@ const HELP: ApplicationCommand = ApplicationCommand {
     admin_only: false,
 };
 
-const NODE_STATUS: CommandOption = CommandOption {
+const NODE_ACTION: CommandOption = CommandOption {
     name: "action",
-    description: "status = 查看组网节点状态",
+    description: "子命令：status / list / offer / test / show / add / approve / reject / disable / enable / update / retire / default",
     kind: OptionType::String,
     required: true,
-    choices: Some(&["status"]),
+    choices: Some(&[
+        "status", "list", "offer", "test", "show", "add", "approve", "reject", "disable",
+        "enable", "update", "retire", "default",
+    ]),
+};
+
+const NODE_ARGS: CommandOption = CommandOption {
+    name: "args",
+    description: "其余参数，例如 offer 的 udp://ip:11010 --name 名字 --region cn",
+    kind: OptionType::String,
+    required: false,
+    choices: None,
 };
 
 const NODE: ApplicationCommand = ApplicationCommand {
     id: "node",
     name: "node",
-    description: "组网节点管理",
-    options: &[NODE_STATUS],
+    description: "组网节点：查看 / 贡献社区节点 / 管理",
+    options: &[NODE_ACTION, NODE_ARGS],
+    admin_only: false,
+};
+
+const RUNTIME: ApplicationCommand = ApplicationCommand {
+    id: "runtime",
+    name: "runtime",
+    description: "EasyTier / Tailscale 客户端版本清单",
+    options: &[
+        CommandOption {
+            name: "action",
+            description: "set / min / list / rollback",
+            kind: OptionType::String,
+            required: true,
+            choices: Some(&["set", "min", "list", "rollback"]),
+        },
+        CommandOption {
+            name: "args",
+            description: "其余参数，例如 set easytier --platform linux-x86_64 --version 2.6.4 --url … --sha256 …",
+            kind: OptionType::String,
+            required: false,
+            choices: None,
+        },
+    ],
+    admin_only: false,
+};
+
+const ROOM: ApplicationCommand = ApplicationCommand {
+    id: "room",
+    name: "room",
+    description: "房间：list 我加入的 / public 公开房间",
+    options: &[CommandOption {
+        name: "action",
+        description: "list / public",
+        kind: OptionType::String,
+        required: true,
+        choices: Some(&["list", "public"]),
+    }],
     admin_only: false,
 };
 
 /// All commands owned by the system bot.
 pub fn all() -> &'static [ApplicationCommand] {
-    &[HELP, NODE]
+    &[HELP, ROOM, NODE, RUNTIME]
 }
 
 /// Instance admins, from the env var `E7_ADMINS` (comma separated user ids).
