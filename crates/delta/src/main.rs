@@ -71,6 +71,10 @@ pub async fn web() -> Rocket<Build> {
 
     // Launch background task workers
     revolt_database::tasks::start_workers(db.clone(), amqp.clone());
+    // e7: make sure the official @systembot exists (idempotent).
+    if let Err(error) = revolt_e7::systembot::ensure(&db).await {
+        log::error!("failed to ensure @systembot: {error:?}");
+    }
 
     // Configure Rocket
     let rocket = rocket::build();
@@ -80,6 +84,8 @@ pub async fn web() -> Rocket<Build> {
     let ratelimits = ratelimiter::RatelimitStorage::new(util::ratelimits::DeltaRatelimits);
 
     routes::mount(config, rocket)
+        // e7: slash-command interaction routes (see crates/services/e7).
+        .mount("/", revolt_e7::routes::routes())
         .attach(prometheus.clone())
         .mount("/metrics", prometheus)
         .mount("/", rocket_cors::catch_all_options_routes())

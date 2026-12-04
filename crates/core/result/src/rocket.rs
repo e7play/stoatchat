@@ -21,6 +21,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::UnknownUser => Status::NotFound,
             ErrorType::InvalidUsername => Status::BadRequest,
             ErrorType::UsernameTaken => Status::Conflict,
+            ErrorType::ReservedUsername => Status::BadRequest,
             ErrorType::DiscriminatorChangeRatelimited => Status::TooManyRequests,
             ErrorType::AlreadyFriends => Status::Conflict,
             ErrorType::AlreadySentRequest => Status::Conflict,

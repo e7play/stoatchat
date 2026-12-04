@@ -17,7 +17,7 @@ pub async fn remove(
 ) -> Result<Json<v0::User>> {
     let mut target = target.as_user(db).await?;
 
-    if user.bot.is_some() || target.bot.is_some() {
+    if user.bot.is_some() || (target.bot.is_some() && !revolt_e7::systembot::is_system(&target)) {
         return Err(create_error!(IsBot));
     }
 

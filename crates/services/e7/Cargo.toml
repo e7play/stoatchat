@@ -1,0 +1,32 @@
+[package]
+name = "revolt-e7"
+version = "0.16.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# Serialisation
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# ID / key generation
+ulid = { workspace = true }
+nanoid = { workspace = true }
+
+# Utility
+log = { workspace = true }
+once_cell = { workspace = true }
+
+# Web
+rocket = { workspace = true, features = ["json"] }
+
+# Core
+revolt-database = { workspace = true, features = [
+    "rocket-impl",
+    "redis-is-patched",
+    "voice",
+] }
+revolt-models = { workspace = true, features = ["schemas", "validator", "rocket"] }
+revolt-permissions = { workspace = true, features = ["schemas"] }
+revolt-result = { workspace = true, features = ["rocket"] }

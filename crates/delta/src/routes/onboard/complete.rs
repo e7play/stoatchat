@@ -43,6 +43,10 @@ pub async fn complete(
             error: error.to_string()
         })
     })?;
+    if let Some(token) = revolt_e7::reserved::check(&data.username) {
+        log::warn!("e7: rejected reserved name \"{}\" (matched \"{}\")", data.username, token);
+        return Err(create_error!(ReservedUsername));
+    }
 
     Ok(Json(
         User::create(db, data.username, session.user_id, None)

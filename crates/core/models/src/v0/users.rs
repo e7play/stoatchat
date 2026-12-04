@@ -197,6 +197,8 @@ auto_derived!(
         ReservedRelevantJokeBadge1 = 512,
         /// Low resolution troll face
         ReservedRelevantJokeBadge2 = 1024,
+        /// e7: official system account (@systembot); only the database can set it
+        System = 2048,
     }
 
     /// User flag enum

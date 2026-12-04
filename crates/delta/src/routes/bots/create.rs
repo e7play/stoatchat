@@ -22,6 +22,10 @@ pub async fn create_bot(
         })
     })?;
 
+    if let Some(token) = revolt_e7::reserved::check(&info.name) {
+        log::warn!("e7: rejected reserved name \"{}\" (matched \"{}\")", info.name, token);
+        return Err(create_error!(ReservedUsername));
+    }
     let (bot, user) = Bot::create(db, info.name, &user, None).await?;
     Ok(Json(v0::BotWithUserResponse {
         bot: bot.into(),

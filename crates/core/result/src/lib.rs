@@ -100,6 +100,7 @@ pub enum ErrorType {
     // ? User related errors
     UsernameTaken,
     InvalidUsername,
+    ReservedUsername,
     DiscriminatorChangeRatelimited,
     UnknownUser,
     AlreadyFriends,

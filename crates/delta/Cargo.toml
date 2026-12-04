@@ -76,6 +76,7 @@ revolt-models = { workspace = true, features = [
     "rocket",
 ] }
 revolt-presence = { workspace = true }
+revolt-e7 = { workspace = true }
 revolt-result = { workspace = true, features = ["rocket", "okapi"] }
 revolt-permissions = { workspace = true, features = ["schemas"] }
 revolt-ratelimits = { workspace = true, features = ["rocket"] }

@@ -79,6 +79,13 @@ pub async fn edit(
         user.remove_field(&field);
     }
 
+    if let Some(display_name) = &data.display_name {
+        if let Some(token) = revolt_e7::reserved::check(display_name) {
+            log::warn!("e7: rejected reserved display name \"{display_name}\" (matched \"{token}\")");
+            return Err(create_error!(ReservedUsername));
+        }
+    }
+
     let mut partial: PartialUser = PartialUser {
         display_name: data.display_name,
         pronouns: data.pronouns,

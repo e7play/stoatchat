@@ -1,0 +1,137 @@
+//! The official @systembot: a bot that lives in DMs only, is added as a
+//! friend (auto-accepted) and is the single entry point for platform admin.
+
+use revolt_database::util::idempotency::IdempotencyKey;
+use revolt_database::{Bot, BotInformation, Channel, Database, Message, PartialUser, User, AMQP};
+use revolt_models::v0::{self, UserBadges};
+use revolt_result::{create_error, Result};
+use ulid::Ulid;
+
+/// Fixed id so the client and the server can recognise it without a lookup.
+pub const SYSTEMBOT_ID: &str = "01K7E7E7E7E7E7E7E7E7E7E7E7";
+pub const SYSTEMBOT_USERNAME: &str = "systembot";
+pub const SYSTEMBOT_DISPLAY_NAME: &str = "e7 管家";
+
+pub fn is_system(user: &User) -> bool {
+    user.id == SYSTEMBOT_ID
+}
+
+/// Create the system bot on first start (idempotent).
+pub async fn ensure(db: &Database) -> Result<User> {
+    if let Ok(user) = db.fetch_user(SYSTEMBOT_ID).await {
+        return Ok(user);
+    }
+
+    let user = User::create(
+        db,
+        SYSTEMBOT_USERNAME.to_string(),
+        Some(SYSTEMBOT_ID.to_string()),
+        Some(PartialUser {
+            display_name: Some(SYSTEMBOT_DISPLAY_NAME.to_string()),
+            badges: Some(UserBadges::System as i32),
+            bot: Some(BotInformation {
+                owner: SYSTEMBOT_ID.to_string(),
+            }),
+            ..Default::default()
+        }),
+    )
+    .await?;
+
+    db.insert_bot(&Bot {
+        id: SYSTEMBOT_ID.to_string(),
+        owner: SYSTEMBOT_ID.to_string(),
+        token: nanoid::nanoid!(64),
+        ..Default::default()
+    })
+    .await?;
+
+    log::info!("created @{SYSTEMBOT_USERNAME} ({SYSTEMBOT_ID})");
+    Ok(user)
+}
+
+/// DM channel between the system bot and a user (created on demand).
+pub async fn dm_channel(db: &Database, system: &User, user: &User) -> Result<Channel> {
+    Channel::create_dm(db, system, user).await
+}
+
+/// Post a plain text message as the system bot.
+pub async fn send_text(
+    db: &Database,
+    amqp: &AMQP,
+    system: &User,
+    channel: &Channel,
+    content: String,
+) -> Result<()> {
+    let author: v0::User = system.clone().into(db, Some(system)).await;
+    Message::create_from_api(
+        db,
+        Some(amqp),
+        channel.clone(),
+        v0::DataMessageSend {
+            nonce: None,
+            content: Some(content),
+            attachments: None,
+            replies: None,
+            embeds: None,
+            masquerade: None,
+            interactions: None,
+            flags: None,
+        },
+        v0::MessageAuthor::User(&author),
+        Some(author.clone()),
+        None,
+        system.limits().await,
+        IdempotencyKey::unchecked_from_string(Ulid::new().to_string()),
+        false,
+        false,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Called when a user became friends with the system bot: greet them.
+pub async fn on_friend_added(db: &Database, amqp: &AMQP, user: &User) -> Result<()> {
+    let system = ensure(db).await?;
+    let channel = dm_channel(db, &system, user).await?;
+    send_text(
+        db,
+        amqp,
+        &system,
+        &channel,
+        "你好，我是 e7 管家。在这里输入 **/** 可以查看命令；目前支持 /help 和 /node status。".to_string(),
+    )
+    .await
+}
+
+/// Execute a command and produce the reply text.
+pub async fn handle(
+    _db: &Database,
+    command: &crate::commands::ApplicationCommand,
+    data: &crate::commands::InteractionData,
+    requester_id: &str,
+) -> Result<String> {
+    match command.id {
+        "help" => {
+            let mut out = String::from("**可用命令**\n");
+            for cmd in crate::commands::visible(requester_id) {
+                out.push_str(&format!("/{} — {}\n", cmd.name, cmd.description));
+            }
+            Ok(out)
+        }
+        "node" => {
+            let action = data
+                .option("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            match action {
+                "status" => Ok("节点管理（/node add · list · test）在 IF2 开放，当前实例还没有配置任何节点。".to_string()),
+                other => Err(create_error!(FailedValidation {
+                    error: format!("unknown action {other:?}")
+                })),
+            }
+        }
+        other => Err(create_error!(FailedValidation {
+            error: format!("unknown command {other:?}")
+        })),
+    }
+}

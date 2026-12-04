@@ -46,6 +46,10 @@ pub async fn change_username(
         .verify_password(&data.password)
         .map_err(|_| create_error!(InvalidCredentials))?;
 
+    if let Some(token) = revolt_e7::reserved::check(&data.username) {
+        log::warn!("e7: rejected reserved name \"{}\" (matched \"{}\")", data.username, token);
+        return Err(create_error!(ReservedUsername));
+    }
     user.update_username(db, data.username).await?;
     Ok(Json(user.into(db, None).await))
 }

@@ -200,6 +200,7 @@ vergen = "7.5.0"
 revolt-coalesced = { version = "0.16.0", path = "crates/core/coalesced" }
 revolt-config = { version = "0.16.0", path = "crates/core/config" }
 revolt-database = { version = "0.16.0", path = "crates/core/database" }
+revolt-e7 = { version = "0.16.0", path = "crates/services/e7" }
 revolt-files = { version = "0.16.0", path = "crates/core/files" }
 revolt-models = { version = "0.16.0", path = "crates/core/models" }
 revolt-parser = { version = "0.16.0", path = "crates/core/parser" }

@@ -19,6 +19,7 @@ impl IntoResponse for Error {
             ErrorType::UnknownUser => StatusCode::NOT_FOUND,
             ErrorType::InvalidUsername => StatusCode::BAD_REQUEST,
             ErrorType::UsernameTaken => StatusCode::CONFLICT,
+            ErrorType::ReservedUsername => StatusCode::BAD_REQUEST,
             ErrorType::DiscriminatorChangeRatelimited => StatusCode::TOO_MANY_REQUESTS,
             ErrorType::AlreadyFriends => StatusCode::CONFLICT,
             ErrorType::AlreadySentRequest => StatusCode::CONFLICT,

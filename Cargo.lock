@@ -7619,6 +7619,7 @@ dependencies = [
  "reqwest 0.13.4",
  "revolt-config",
  "revolt-database",
+ "revolt-e7",
  "revolt-models",
  "revolt-permissions",
  "revolt-presence",
@@ -7637,6 +7638,23 @@ dependencies = [
  "url",
  "validator",
  "vergen",
+]
+
+[[package]]
+name = "revolt-e7"
+version = "0.16.0"
+dependencies = [
+ "log",
+ "nanoid",
+ "once_cell",
+ "revolt-database",
+ "revolt-models",
+ "revolt-permissions",
+ "revolt-result",
+ "rocket",
+ "serde",
+ "serde_json",
+ "ulid",
 ]
 
 [[package]]

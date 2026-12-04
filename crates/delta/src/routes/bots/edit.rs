@@ -31,6 +31,10 @@ pub async fn edit_bot(
 
     let mut user = db.fetch_user(&bot.id).await?;
     if let Some(name) = data.name {
+    if let Some(token) = revolt_e7::reserved::check(&name) {
+        log::warn!("e7: rejected reserved name \"{name}\" (matched \"{token}\")");
+        return Err(create_error!(ReservedUsername));
+    }
         user.update_username(db, name).await?;
     }
 
