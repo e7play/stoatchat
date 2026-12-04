@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::model::{
     hostname_for, now, EasyTierJoin, JoinBundle, NetworkHandle, Node, NodeHealth, ProviderType,
@@ -37,21 +38,35 @@ impl EasyTierProvider {
     }
 }
 
-/// Probe peers: TCP connect for tcp://, a best-effort datagram for udp://.
-/// Reports the fastest reachable peer; "assumed" when only UDP was probed.
+/// Probe peers (connector or discovery URLs): resolve, then TCP connect for
+/// tcp://, a best-effort datagram for udp:// / quic://. Reports the fastest
+/// reachable candidate; "assumed" when only UDP was probed.
 pub async fn probe(peers: &[String]) -> NodeHealth {
     let mut best: Option<(u32, &str)> = None;
     let mut last_error = None;
     for peer in peers {
-        let started = Instant::now();
-        match probe_one(peer).await {
-            Ok(kind) => {
-                let ms = started.elapsed().as_millis() as u32;
-                if best.map_or(true, |(b, _)| ms < b) {
-                    best = Some((ms, kind));
-                }
+        let candidates = match resolve_candidates(peer).await {
+            Ok(candidates) if !candidates.is_empty() => candidates,
+            Ok(_) => {
+                last_error = Some(format!("{peer}: no candidate addresses"));
+                continue;
             }
-            Err(error) => last_error = Some(error),
+            Err(error) => {
+                last_error = Some(error);
+                continue;
+            }
+        };
+        for candidate in candidates {
+            let started = Instant::now();
+            match probe_one(&candidate).await {
+                Ok(kind) => {
+                    let ms = started.elapsed().as_millis() as u32;
+                    if best.map_or(true, |(b, _)| ms < b) {
+                        best = Some((ms, kind));
+                    }
+                }
+                Err(error) => last_error = Some(error),
+            }
         }
     }
     match best {
@@ -95,7 +110,7 @@ async fn probe_one(peer: &str) -> Result<&'static str, String> {
             drop(stream);
             Ok("tcp")
         }
-        "udp" => {
+        "udp" | "quic" | "wg" => {
             let socket = tokio::net::UdpSocket::bind("0.0.0.0:0")
                 .await
                 .map_err(|e| format!("bind: {e}"))?;
@@ -107,6 +122,186 @@ async fn probe_one(peer: &str) -> Result<&'static str, String> {
         }
         other => Err(format!("unsupported scheme {other}://")),
     }
+}
+
+/// Is this a connector URL we can probe directly (not a discovery URL)?
+pub fn is_connector(peer: &str) -> bool {
+    matches!(
+        peer.split_once("://").map(|(s, _)| s),
+        Some("tcp" | "udp" | "quic" | "wg" | "ws" | "wss")
+    )
+}
+
+/// Resolve an EasyTier peer URL to the connector URLs it yields.
+///
+/// Discovery URLs follow the EasyTier docs:
+/// - http(s):// : 3xx -> candidate in Location (?target=... or raw); 200 -> one candidate per line
+/// - txt://name : DNS TXT records, one candidate per line
+/// - srv://name : DNS SRV records mapped through E7_SRV_PROTOCOLS (default tcp,udp)
+/// - ring://    : in-process ring, cannot be probed
+pub async fn resolve_candidates(peer: &str) -> Result<Vec<String>, String> {
+    let (scheme, rest) = peer
+        .split_once("://")
+        .ok_or_else(|| format!("bad peer {peer}"))?;
+    let rest = rest.trim_end_matches('/');
+    match scheme {
+        "tcp" | "udp" | "quic" | "wg" | "ws" | "wss" => Ok(vec![peer.to_string()]),
+        "http" | "https" => {
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(4))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| format!("http client: {e}"))?;
+            let response = client
+                .get(peer)
+                .send()
+                .await
+                .map_err(|e| format!("GET {peer}: {e}"))?;
+            let status = response.status().as_u16();
+            if (300..400).contains(&status) {
+                let location = response
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| format!("{peer}: {status} without Location"))?;
+                let candidate = location
+                    .split_once("target=")
+                    .map(|(_, t)| t.split('&').next().unwrap_or(t).to_string())
+                    .unwrap_or_else(|| location.to_string());
+                return Ok(vec![urldecode(&candidate)]);
+            }
+            let body = response
+                .text()
+                .await
+                .map_err(|e| format!("{peer}: body: {e}"))?;
+            Ok(body
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.contains("://"))
+                .map(str::to_string)
+                .collect())
+        }
+        "txt" => {
+            let records = doh(rest, "TXT").await?;
+            let mut out = Vec::new();
+            for record in records {
+                for line in unquote_txt(&record).lines() {
+                    let line = line.trim();
+                    if line.contains("://") {
+                        out.push(line.to_string());
+                    }
+                }
+            }
+            Ok(out)
+        }
+        "srv" => {
+            let records = doh(rest, "SRV").await?;
+            let protocols = std::env::var("E7_SRV_PROTOCOLS").unwrap_or_else(|_| "tcp,udp".into());
+            let mut out = Vec::new();
+            for record in records {
+                let host = record.trim().trim_end_matches('.');
+                let parts: Vec<&str> = host.split_whitespace().collect();
+                if parts.len() >= 4 {
+                    let port = parts[2];
+                    let host = parts[3];
+                    for proto in protocols.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+                        out.push(format!("{proto}://{host}:{port}"));
+                    }
+                }
+            }
+            Ok(out)
+        }
+        "ring" => Err("ring:// peers cannot be probed from outside".into()),
+        other => Err(format!("unsupported scheme {other}://")),
+    }
+}
+
+/// DNS-over-HTTPS lookup (default AliDNS; override with E7_DOH_URL containing {name} and {type}).
+async fn doh(name: &str, record_type: &str) -> Result<Vec<String>, String> {
+    let type_code = match record_type {
+        "TXT" => "16",
+        "SRV" => "33",
+        _ => "1",
+    };
+    let template = std::env::var("E7_DOH_URL").unwrap_or_else(|_| {
+        "https://dns.alidns.com/resolve?name={name}&type={type}".to_string()
+    });
+    let url = template
+        .replace("{name}", name)
+        .replace("{type}", type_code);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .map_err(|e| format!("doh client: {e}"))?;
+    let value: serde_json::Value = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("DoH {name} {record_type}: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("DoH {name} {record_type}: json: {e}"))?;
+    let status = value.get("Status").and_then(|v| v.as_i64()).unwrap_or(-1);
+    if status != 0 {
+        return Err(format!("DoH {name} {record_type}: status {status}"));
+    }
+    Ok(value
+        .get("Answer")
+        .and_then(|a| a.as_array())
+        .map(|answers| {
+            answers
+                .iter()
+                .filter_map(|a| a.get("data").and_then(|d| d.as_str()))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// TXT data comes back quoted with escaped quotes: "tcp://1.2.3.4:11010".
+fn unquote_txt(data: &str) -> String {
+    let trimmed = data.trim();
+    let inner = trimmed
+        .strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .unwrap_or(trimmed);
+    // Drop backslash escapes, keep the character they protected.
+    let mut out = String::with_capacity(inner.len());
+    let mut escaped = false;
+    for c in inner.chars() {
+        if escaped {
+            out.push(c);
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Minimal percent-decoding for Location targets.
+fn urldecode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(byte) = u8::from_str_radix(&value[i + 1..i + 3], 16) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        if bytes[i] == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(bytes[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[async_trait]
@@ -221,5 +416,40 @@ mod tests {
         provider.delete(net).await.unwrap();
         assert_eq!(pool.allocate().unwrap(), "10.127.0.0/24", "subnet released");
         assert_eq!(probe(&["tcp://127.0.0.1:1".into()]).await.status, "unreachable");
+        assert_eq!(probe(&["ring://x".into()]).await.status, "unreachable");
+    }
+
+    /// Tiny HTTP server answering a fixed response, for discovery URL tests.
+    async fn serve(response: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = tokio::time::timeout(Duration::from_secs(2), socket.read(&mut buf)).await;
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://{addr}/peers")
+    }
+
+    #[tokio::test]
+    async fn resolves_discovery_urls() {
+        assert!(is_connector("tcp://1.2.3.4:11010"));
+        assert!(!is_connector("txt://example.com"));
+
+        let url = serve("HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\ntcp://127.0.0.1:11010\n").await;
+        let candidates = resolve_candidates(&url).await.unwrap();
+        assert_eq!(candidates, vec!["tcp://127.0.0.1:11010".to_string()]);
+
+        let redirect = serve("HTTP/1.0 302 Found\r\nLocation: https://x/redirect?target=tcp%3A%2F%2F127.0.0.1%3A11011\r\n\r\n").await;
+        let candidates = resolve_candidates(&redirect).await.unwrap();
+        assert_eq!(candidates, vec!["tcp://127.0.0.1:11011".to_string()]);
+
+        assert_eq!(unquote_txt("\"tcp://1.2.3.4:11010\""), "tcp://1.2.3.4:11010");
+        assert_eq!(urldecode("tcp%3A%2F%2F1.2.3.4%3A11010"), "tcp://1.2.3.4:11010");
     }
 }

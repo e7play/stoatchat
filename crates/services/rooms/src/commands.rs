@@ -30,8 +30,8 @@ pub enum Command {
     },
     NodeList,
     NodeShow(String),
-    NodeTest(String),
-    NodeApprove(String),
+    NodeTest { id: String, force: bool },
+    NodeApprove { id: String, force: bool },
     NodeReject { id: String, reason: Option<String> },
     NodeDisable(String),
     NodeEnable(String),
@@ -72,7 +72,9 @@ pub fn parse_args(text: &str) -> Args {
     let mut flags = Vec::new();
     let mut pending: Option<String> = None;
     for token in text.split_whitespace() {
-        if let Some(name) = token.strip_prefix("--") {
+        if token == "-f" || token == "--force" {
+            flags.push(("force".to_string(), "true".to_string()));
+        } else if let Some(name) = token.strip_prefix("--") {
             if let Some(previous) = pending.take() {
                 flags.push((previous, String::new()));
             }
@@ -171,8 +173,8 @@ pub fn parse_node(rest: &str) -> Result<Command, String> {
         }
         "list" => Ok(Command::NodeList),
         "show" => Ok(Command::NodeShow(id()?)),
-        "test" => Ok(Command::NodeTest(id()?)),
-        "approve" => Ok(Command::NodeApprove(id()?)),
+        "test" => Ok(Command::NodeTest { id: id()?, force: args.flag("force").is_some() }),
+        "approve" => Ok(Command::NodeApprove { id: id()?, force: args.flag("force").is_some() }),
         "reject" => Ok(Command::NodeReject {
             id: id()?,
             reason: if positional.len() > 1 {
@@ -291,6 +293,8 @@ mod tests {
         );
         assert!(parse_node("offer udp://1.2.3.4:11010 --name x").is_err(), "region required");
         assert!(parse_node("offer 1.2.3.4:11010 --name x --region cn").is_err(), "needs scheme");
+        assert!(matches!(parse_node("approve 01ABC -f").unwrap(), Command::NodeApprove { force: true, .. }));
+        assert!(matches!(parse_node("test 01ABC --force").unwrap(), Command::NodeTest { force: true, .. }));
     }
 
     #[test]

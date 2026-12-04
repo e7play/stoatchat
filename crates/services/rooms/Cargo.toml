@@ -20,5 +20,6 @@ once_cell = { workspace = true }
 iso8601-timestamp = { workspace = true }
 async-trait = { workspace = true }
 
-# Async (health probes)
+# Async (health probes, discovery URL resolution)
 tokio = { workspace = true, features = ["net", "time", "macros", "rt"] }
+reqwest = { workspace = true, features = ["json"] }

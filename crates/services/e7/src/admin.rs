@@ -26,7 +26,7 @@ pub fn requires_admin(command: &Command) -> bool {
         Command::NodeOffer { .. }
             | Command::NodeList
             | Command::NodeShow(_)
-            | Command::NodeTest(_)
+            | Command::NodeTest { .. }
             | Command::RuntimeList
     )
 }
@@ -162,14 +162,25 @@ pub async fn execute(
             let node = fetch_node(store, &id).await?;
             Ok(serde_json::to_string_pretty(&node).map_err(|e| e.to_string())?)
         }
-        Command::NodeTest(id) => {
+        Command::NodeTest { id, force } => {
             let mut node = fetch_node(store, &id).await?;
             if !registry::is_admin(&by.id) && node.owner.as_deref() != Some(by.id.as_str()) {
                 return Err("只能测试自己的节点".into());
             }
             let health = easytier::probe(&node.peers).await;
-            let geo = geo_for(&node.peers).await;
+            // Discovery URLs (txt/srv/http) resolve to real hosts; geo must look at those.
+            let mut candidates = Vec::new();
+            for peer in &node.peers {
+                match easytier::resolve_candidates(peer).await {
+                    Ok(list) => candidates.extend(list),
+                    Err(_) => candidates.push(peer.clone()),
+                }
+            }
+            let geo = geo_for(&candidates).await;
             let reachable = health.status != "unreachable";
+            // -f: record the probe but mark as tested even when unreachable (public nodes the
+            // api server cannot reach from its own network).
+            let mark_tested = reachable || force;
             let line = format!(
                 "{} · {} → {} {}{}",
                 node.name,
@@ -179,21 +190,35 @@ pub async fn execute(
                 geo.as_deref().map(|g| format!(" · IP 归属 {g}")).unwrap_or_default()
             );
             node.health = Some(NodeHealth { geo, ..health });
-            if reachable {
+            if mark_tested {
                 node.tested_at = Some(now());
                 node.failures = 0;
             }
             store.put(COL_PROVIDERS, &node.id, &node).await?;
             Ok(if reachable {
                 format!("{line}\n可达。管理员可用 `/node approve {}` 上线。", node.id)
+            } else if force {
+                format!("{line}\n不可达（{}），但已按 -f 标记为已测试，可 `/node approve {} -f` 强制上线。", node.health.as_ref().and_then(|h| h.error.clone()).unwrap_or_default(), node.id)
             } else {
                 format!("{line}\n不可达：{}", node.health.as_ref().and_then(|h| h.error.clone()).unwrap_or_default())
             })
         }
-        Command::NodeApprove(id) => {
+        Command::NodeApprove { id, force } => {
             let mut node = fetch_node(store, &id).await?;
-            if node.tested_at.is_none() {
-                return Err("先 /node test 通过再批准".into());
+            if node.tested_at.is_none() && !force {
+                return Err("先 /node test 通过再批准；确认要跳过检测就加 -f".into());
+            }
+            // Anti-tunneling guard: a "cn" node must resolve to China unless forced.
+            if let Some(geo) = node.health.as_ref().and_then(|h| h.geo.as_deref()) {
+                let looks_cn = geo.contains("China") || geo.contains("中国");
+                if node.region == "cn" && !looks_cn && !force {
+                    return Err(format!(
+                        "IP 归属显示「{geo}」，和声明的区域 cn 不符（防跨境约束）。确认误判请加 -f，或改区域重新登记"
+                    ));
+                }
+            }
+            if force {
+                node.tested_at = Some(now());
             }
             node.status = NodeStatus::Approved;
             node.failures = 0;
