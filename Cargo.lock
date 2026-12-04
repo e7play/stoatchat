@@ -7859,6 +7859,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "revolt-rooms"
+version = "0.16.0"
+dependencies = [
+ "async-trait",
+ "iso8601-timestamp",
+ "log",
+ "nanoid",
+ "once_cell",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ulid",
+]
+
+[[package]]
 name = "revolt-voice-ingress"
 version = "0.16.0"
 dependencies = [

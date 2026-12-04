@@ -1,0 +1,24 @@
+[package]
+name = "revolt-rooms"
+version = "0.16.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# Serialisation
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# ID / key generation
+ulid = { workspace = true }
+nanoid = { workspace = true }
+
+# Utility
+log = { workspace = true }
+once_cell = { workspace = true }
+iso8601-timestamp = { workspace = true }
+async-trait = { workspace = true }
+
+# Async (health probes)
+tokio = { workspace = true, features = ["net", "time", "macros", "rt"] }
