@@ -11,6 +11,9 @@ use ulid::Ulid;
 pub const SYSTEMBOT_ID: &str = "01K7E7E7E7E7E7E7E7E7E7E7E7";
 pub const SYSTEMBOT_USERNAME: &str = "systembot";
 pub const SYSTEMBOT_DISPLAY_NAME: &str = "e7 管家";
+/// Fixed discriminator so people can add it as "systembot#0001"; the friend
+/// request route also ignores the discriminator for this account.
+pub const SYSTEMBOT_DISCRIMINATOR: &str = "0001";
 
 pub fn is_system(user: &User) -> bool {
     user.id == SYSTEMBOT_ID
@@ -19,7 +22,19 @@ pub fn is_system(user: &User) -> bool {
 /// Create the system bot on first start (idempotent).
 pub async fn ensure(db: &Database) -> Result<User> {
     if let Ok(user) = db.fetch_user(SYSTEMBOT_ID).await {
-        return Ok(user);
+        // Normalise an account created before the discriminator was fixed.
+        if user.discriminator != SYSTEMBOT_DISCRIMINATOR {
+            db.update_user(
+                SYSTEMBOT_ID,
+                &PartialUser {
+                    discriminator: Some(SYSTEMBOT_DISCRIMINATOR.to_string()),
+                    ..Default::default()
+                },
+                Vec::new(),
+            )
+            .await?;
+        }
+        return db.fetch_user(SYSTEMBOT_ID).await;
     }
 
     let user = User::create(
@@ -27,6 +42,7 @@ pub async fn ensure(db: &Database) -> Result<User> {
         SYSTEMBOT_USERNAME.to_string(),
         Some(SYSTEMBOT_ID.to_string()),
         Some(PartialUser {
+            discriminator: Some(SYSTEMBOT_DISCRIMINATOR.to_string()),
             display_name: Some(SYSTEMBOT_DISPLAY_NAME.to_string()),
             badges: Some(UserBadges::System as i32),
             bot: Some(BotInformation {
