@@ -211,17 +211,16 @@ async fn resolve_one(peer: &str) -> Result<Vec<String>, String> {
             Ok(out)
         }
         "srv" => {
-            let records = doh(rest, "SRV").await?;
-            let protocols = std::env::var("E7_SRV_PROTOCOLS").unwrap_or_else(|_| "tcp,udp".into());
+            // EasyTier queries the _easytier service: _easytier._tcp.<name> and _easytier._udp.<name>.
+            let name = rest.trim_end_matches('.');
             let mut out = Vec::new();
-            for record in records {
-                let host = record.trim().trim_end_matches('.');
-                let parts: Vec<&str> = host.split_whitespace().collect();
-                if parts.len() >= 4 {
-                    let port = parts[2];
-                    let host = parts[3];
-                    for proto in protocols.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-                        out.push(format!("{proto}://{host}:{port}"));
+            for proto in ["tcp", "udp"] {
+                let records = doh(&format!("_easytier.{proto}.{name}"), "SRV").await?;
+                for record in records {
+                    let trimmed = record.trim().trim_end_matches('.');
+                    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+                    if parts.len() >= 4 {
+                        out.push(format!("{proto}://{}:{}", parts[3], parts[2]));
                     }
                 }
             }
