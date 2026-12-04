@@ -117,6 +117,9 @@ auth = [15, 10]
 "auth/delete" = [10, 5]
 swagger = [30, 30]
 "safety/report" = [3, 15]
+# e7: rooms API and runtime manifest
+rooms = [30, 10]
+e7 = [30, 10]
 
 # Example config for a ratelimit override. Any user with the ratelimit key corresponding to this will have its ratelimits elevated to this.
 # [[api.ratelimits.override]]

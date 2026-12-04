@@ -70,6 +70,9 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 }
                 ("swagger", _, _, _) => ("swagger", None),
                 ("safety", Some("report"), _, _) => ("safety/report", None),
+                // e7: rooms / runtime manifest get their own buckets instead of the small fallback.
+                ("rooms", _, _, _) => ("rooms", None),
+                ("e7", _, _, _) => ("e7", None),
                 _ => ("fallback", None),
             }
         } else {
