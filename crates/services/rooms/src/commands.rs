@@ -219,7 +219,13 @@ pub fn parse_runtime(rest: &str) -> Result<Command, String> {
             if !runtime_url_allowed(&url) {
                 return Err("url is not on the download allowlist (EasyTier GitHub releases, pkgs.tailscale.com, tailscale.com)".into());
             }
-            let sha256 = args.flag("sha256").ok_or("missing --sha256")?.to_string();
+            let sha256 = args
+                .flag("sha256")
+                .ok_or("missing --sha256")?
+                .trim()
+                .trim_start_matches("sha256:")
+                .trim_start_matches("SHA256:")
+                .to_string();
             if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
                 return Err("--sha256 must be 64 hex characters".into());
             }

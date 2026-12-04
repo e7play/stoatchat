@@ -257,7 +257,14 @@ pub const RUNTIME_URL_ALLOWLIST: &[&str] = &[
 ];
 
 pub fn runtime_url_allowed(url: &str) -> bool {
-    RUNTIME_URL_ALLOWLIST.iter().any(|prefix| url.starts_with(prefix))
+    if RUNTIME_URL_ALLOWLIST.iter().any(|prefix| url.starts_with(prefix)) {
+        return true;
+    }
+    // Extra trusted mirrors (e.g. GitHub proxies reachable from China), comma separated.
+    // Safe because the launcher still verifies the official sha256 of every download.
+    std::env::var("E7_RUNTIME_URL_EXTRA")
+        .map(|extra| extra.split(',').any(|prefix| !prefix.trim().is_empty() && url.starts_with(prefix.trim())))
+        .unwrap_or(false)
 }
 
 pub fn now() -> String {
