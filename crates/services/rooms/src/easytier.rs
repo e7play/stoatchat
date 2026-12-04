@@ -46,12 +46,17 @@ pub async fn probe(peers: &[String]) -> NodeHealth {
     let mut last_error = None;
     for peer in peers {
         let candidates = match resolve_candidates(peer).await {
-            Ok(candidates) if !candidates.is_empty() => candidates,
-            Ok(_) => {
+            Ok(candidates) if !candidates.is_empty() => {
+                log::debug!("e7: resolved {peer} -> {candidates:?}");
+                candidates
+            }
+            Ok(candidates) => {
                 last_error = Some(format!("{peer}: no candidate addresses"));
+                log::warn!("e7: {peer} resolved to {candidates:?} (empty)");
                 continue;
             }
             Err(error) => {
+                log::warn!("e7: resolving {peer} failed: {error}");
                 last_error = Some(error);
                 continue;
             }
