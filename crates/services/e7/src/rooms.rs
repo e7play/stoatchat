@@ -1,7 +1,6 @@
 //! Rooms: lifecycle, scope checks, membership, join bundles, heartbeats.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use mongodb::bson::doc;
 use revolt_database::{Database, User, AMQP};
@@ -173,16 +172,9 @@ pub struct Heartbeat {
 // ---------------------------------------------------------------------------
 // Provider registry
 
-static POOLS: std::sync::LazyLock<Mutex<HashMap<String, Arc<SubnetPool>>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::<String, Arc<SubnetPool>>::new()));
-
+// One allocator per CIDR, shared with store.init()'s resync so restarts never re-carve live subnets.
 fn pool_for(cidr: &str) -> Result<Arc<SubnetPool>, String> {
-    let mut pools = POOLS.lock().map_err(|_| "pool registry poisoned".to_string())?;
-    if let Some(pool) = pools.get(cidr) {
-        return Ok(pool.clone());
-    }
-    let pool = Arc::new(SubnetPool::new(cidr)?);
-    pools.insert(cidr.to_string(), pool.clone());
-    Ok(pool)
+    SubnetPool::shared(cidr)
 }
 
 pub fn provider_for(node: &Node) -> Result<Box<dyn NetworkProvider>, String> {
