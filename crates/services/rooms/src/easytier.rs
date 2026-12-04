@@ -140,6 +140,22 @@ pub fn is_connector(peer: &str) -> bool {
 /// - srv://name : DNS SRV records mapped through E7_SRV_PROTOCOLS (default tcp,udp)
 /// - ring://    : in-process ring, cannot be probed
 pub async fn resolve_candidates(peer: &str) -> Result<Vec<String>, String> {
+    let direct = resolve_one(peer).await?;
+    // A discovery record may point at another discovery URL (e.g. TXT -> srv://).
+    let mut out = Vec::new();
+    for candidate in direct {
+        if is_connector(&candidate) {
+            out.push(candidate);
+        } else if let Ok(nested) = resolve_one(&candidate).await {
+            out.extend(nested);
+        } else {
+            out.push(candidate);
+        }
+    }
+    Ok(out)
+}
+
+async fn resolve_one(peer: &str) -> Result<Vec<String>, String> {
     let (scheme, rest) = peer
         .split_once("://")
         .ok_or_else(|| format!("bad peer {peer}"))?;
