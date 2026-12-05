@@ -21,6 +21,7 @@ pub const STALE_AFTER_SECS: u64 = 90;
 pub struct MeshChannel {
     pub channel_id: String,
     pub server_id: String,
+    pub provider: ProviderType,
     pub region: String,
     pub node_id: String,
     /// active | disabled
@@ -83,6 +84,7 @@ pub struct MeshMemberView {
 pub struct MeshInfo {
     pub channel_id: String,
     pub server_id: String,
+    pub provider: ProviderType,
     pub region: String,
     /// active | disabled
     pub status: String,
@@ -222,21 +224,49 @@ impl<'a> Mesh<'a> {
         user: &User,
         server_id: &str,
         channel_id: &str,
+        provider_want: ProviderType,
         region: String,
+        node_id: Option<String>,
     ) -> Result<MeshInfo, String> {
         if !matches!(region.as_str(), "cn" | "intl") {
             return Err("region 只能是 cn 或 intl".into());
         }
         let nodes = nodes_for_region(self.store, &region).await?;
-        let node = nodes
-            .first()
-            .ok_or_else(|| format!("区域 {region} 还没有可用节点，管理员需先 /node add"))?
-            .clone();
+        let node = match node_id {
+            Some(id) => {
+                let node: Node = self
+                    .store
+                    .get(COL_PROVIDERS, &id)
+                    .await?
+                    .ok_or_else(|| "所选节点不存在".to_string())?;
+                if node.status != revolt_rooms::model::NodeStatus::Approved {
+                    return Err("所选节点未上线".into());
+                }
+                if node.region != region {
+                    return Err("所选节点与区域不一致".into());
+                }
+                node
+            }
+            None => nodes
+                .first()
+                .ok_or_else(|| format!("区域 {region} 还没有可用节点，管理员需先 /node add"))?
+                .clone(),
+        };
+        if node.kind != provider_want {
+            return Err(format!(
+                "所选节点是 {}，与选择的后端不一致",
+                match node.kind {
+                    ProviderType::Easytier => "EasyTier",
+                    ProviderType::Headscale => "Headscale",
+                }
+            ));
+        }
         let provider = provider_for(&node)?;
         let mut network = provider.create(channel_id, region_peers(&nodes)).await?;
         let mesh = MeshChannel {
             channel_id: channel_id.to_string(),
             server_id: server_id.to_string(),
+            provider: provider_want,
             region: region.clone(),
             node_id: node.id.clone(),
             status: "active".into(),
@@ -390,6 +420,7 @@ impl<'a> Mesh<'a> {
         Ok(MeshInfo {
             channel_id: mesh.channel_id.clone(),
             server_id: mesh.server_id.clone(),
+            provider: mesh.provider,
             region: mesh.region.clone(),
             status: mesh.status.clone(),
             node: NodeSummary {
@@ -443,6 +474,25 @@ impl<'a> Mesh<'a> {
             .list(COL_MESH_MEMBERS, doc! { "channel_id": channel_id })
             .await
     }
+}
+
+/// Approved nodes for the picker (all regions).
+pub async fn list_nodes(store: &Store) -> Result<Vec<NodeSummary>, String> {
+    let mut nodes: Vec<Node> = store
+        .list(COL_PROVIDERS, doc! { "status": "approved" })
+        .await?;
+    nodes.retain(|n| n.health.as_ref().map_or(true, |h| h.status != "unreachable"));
+    nodes.sort_by_key(|n| (n.region.clone(), !n.is_default, n.community));
+    Ok(nodes
+        .into_iter()
+        .map(|n| NodeSummary {
+            name: n.name,
+            kind: n.kind,
+            region: n.region,
+            community: n.community,
+            health: n.health.and_then(|h| Some(h.status)).unwrap_or_else(|| "unknown".into()),
+        })
+        .collect())
 }
 
 pub fn hostname(username: &str) -> String {

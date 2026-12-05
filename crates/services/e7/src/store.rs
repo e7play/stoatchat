@@ -45,7 +45,7 @@ impl Store {
     pub async fn init(&self) -> Result<(), String> {
         for (collection, keys) in [
             (COL_NETWORKS, doc! { "room_id": 1 }),
-            (COL_MESH, doc! { "server_id": 1 }),
+            (COL_MESH, doc! { "channel_id": 1 }),
             (COL_MESH_MEMBERS, doc! { "channel_id": 1, "user_id": 1 }),
             (COL_PROVIDERS, doc! { "name": 1 }),
             (COL_RUNTIMES, doc! { "name": 1, "platform": 1 }),
@@ -59,6 +59,10 @@ impl Store {
                 .await
                 .map_err(|e| format!("index {collection}: {e}"))?;
         }
+
+        // Older builds created a unique index on server_id, which wrongly limited
+        // servers to a single mesh channel. Drop it; channel_id (_id) is unique anyway.
+        let _ = self.col(COL_MESH).drop_index("server_id_1").await;
 
         let networks: Vec<revolt_rooms::model::NetworkHandle> =
             self.list(COL_NETWORKS, doc! {}).await?;

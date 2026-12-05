@@ -112,8 +112,18 @@ pub async fn create_interaction(
 
 #[derive(rocket::serde::Deserialize)]
 pub struct EnableMeshBody {
+    /// easytier | headscale
+    #[serde(default = "default_provider")]
+    pub provider: String,
     #[serde(default = "default_region")]
     pub region: String,
+    /// Optional: pin a specific node
+    #[serde(default)]
+    pub node_id: Option<String>,
+}
+
+fn default_provider() -> String {
+    "easytier".into()
 }
 
 fn default_region() -> String {
@@ -137,16 +147,32 @@ pub async fn enable_mesh(
     target: Reference<'_>,
     data: Json<EnableMeshBody>,
 ) -> Result<Json<MeshInfo>> {
+    let body = data.into_inner();
+    let provider = match body.provider.as_str() {
+        "easytier" => revolt_rooms::model::ProviderType::Easytier,
+        "headscale" => revolt_rooms::model::ProviderType::Headscale,
+        other => {
+            return Err(create_error!(FailedValidation {
+                error: format!("未知后端 {other}（可选 easytier / headscale）")
+            }))
+        }
+    };
     let channel = channel_with_permission(db, &user, target, ChannelPermission::ManageChannel).await?;
     let server = match &channel {
         Channel::TextChannel { server, .. } => server.clone(),
         _ => return Err(create_error!(FailedValidation { error: "只有服务器频道能开启组网".to_string() })),
     };
     let mesh = crate::mesh::Mesh { store: &store(db)?, db };
-    mesh.enable(&user, &server, server_channel_id(&channel)?, data.into_inner().region)
+    mesh.enable(&user, &server, server_channel_id(&channel)?, provider, body.region, body.node_id)
         .await
         .map(Json)
         .map_err(invalid)
+}
+
+/// Approved relay nodes, for the channel-creation picker.
+#[get("/e7/nodes")]
+pub async fn list_nodes(db: &State<Database>) -> Result<Json<Vec<crate::mesh::NodeSummary>>> {
+    crate::mesh::list_nodes(&store(db)?).await.map(Json).map_err(invalid)
 }
 
 /// Disable networking on a channel (server owner or admin; checked inside).
@@ -250,6 +276,7 @@ pub fn routes() -> Vec<rocket::Route> {
         mesh_bundle,
         mesh_heartbeat,
         mesh_set_ip,
+        list_nodes,
         runtime_manifest,
     ]
 }
