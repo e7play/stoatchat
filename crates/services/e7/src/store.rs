@@ -12,9 +12,8 @@ use serde::Serialize;
 
 pub const COL_PROVIDERS: &str = "e7_providers";
 pub const COL_NETWORKS: &str = "e7_networks";
-pub const COL_ROOMS: &str = "e7_rooms";
-pub const COL_MEMBERS: &str = "e7_members";
-pub const COL_INVITES: &str = "e7_invites";
+pub const COL_MESH: &str = "e7_meshes";
+pub const COL_MESH_MEMBERS: &str = "e7_mesh_members";
 pub const COL_RUNTIMES: &str = "e7_runtimes";
 pub const COL_RUNTIME_HISTORY: &str = "e7_runtimes_history";
 
@@ -46,7 +45,8 @@ impl Store {
     pub async fn init(&self) -> Result<(), String> {
         for (collection, keys) in [
             (COL_NETWORKS, doc! { "room_id": 1 }),
-            (COL_MEMBERS, doc! { "room_id": 1, "user_id": 1 }),
+            (COL_MESH, doc! { "server_id": 1 }),
+            (COL_MESH_MEMBERS, doc! { "channel_id": 1, "user_id": 1 }),
             (COL_PROVIDERS, doc! { "name": 1 }),
             (COL_RUNTIMES, doc! { "name": 1, "platform": 1 }),
         ] {

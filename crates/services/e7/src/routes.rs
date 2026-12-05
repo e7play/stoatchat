@@ -1,4 +1,4 @@
-//! HTTP surface: interactions, rooms, runtime manifest. Mounted by delta at "/".
+//! HTTP surface: interactions, channel mesh, runtime manifest. Mounted by delta at "/".
 
 use rocket::serde::json::Json;
 use rocket::State;
@@ -8,10 +8,10 @@ use revolt_database::util::reference::Reference;
 use revolt_database::{Channel, Database, User, AMQP};
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
 use revolt_result::{create_error, Result};
-use revolt_rooms::model::RuntimeEntry;
+use revolt_rooms::model::{JoinBundle, RuntimeEntry};
 
 use crate::commands::{self, ApplicationCommand, InteractionRequest, InteractionResponse};
-use crate::rooms::{CreateRoom, Heartbeat, JoinBody, RoomView};
+use crate::mesh::{Heartbeat, MeshInfo};
 use crate::store::Store;
 use crate::systembot;
 
@@ -21,6 +21,19 @@ fn invalid(error: String) -> revolt_result::Error {
 
 fn store(db: &State<Database>) -> Result<Store> {
     Store::new(db).ok_or_else(|| create_error!(InternalError))
+}
+
+async fn channel_with_permission(
+    db: &State<Database>,
+    user: &User,
+    target: Reference<'_>,
+    permission: ChannelPermission,
+) -> Result<Channel> {
+    let channel = target.as_channel(db).await?;
+    let mut query = DatabasePermissionQuery::new(db, user).channel(&channel);
+    let permissions = calculate_channel_permissions(&mut query).await;
+    permissions.throw_if_lacking_channel_permission(permission)?;
+    Ok(channel)
 }
 
 // ---------------------------------------------------------------------------
@@ -95,174 +108,126 @@ pub async fn create_interaction(
 }
 
 // ---------------------------------------------------------------------------
-// Rooms
+// Channel mesh
 
-#[get("/rooms")]
-pub async fn my_rooms(db: &State<Database>, amqp: &State<AMQP>, user: User) -> Result<Json<Vec<RoomView>>> {
-    let store = store(db)?;
-    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
-    rooms.mine(&user).await.map(Json).map_err(invalid)
+#[derive(rocket::serde::Deserialize)]
+pub struct EnableMeshBody {
+    #[serde(default = "default_region")]
+    pub region: String,
 }
 
-#[get("/rooms/public")]
-pub async fn public_rooms(db: &State<Database>, amqp: &State<AMQP>) -> Result<Json<Vec<RoomView>>> {
-    let store = store(db)?;
-    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
-    rooms.public_list().await.map(Json).map_err(invalid)
+fn default_region() -> String {
+    std::env::var("E7_DEFAULT_REGION").unwrap_or_else(|_| "cn".into())
 }
 
-#[post("/rooms", data = "<data>")]
-pub async fn create_room(
+fn server_channel_id(channel: &Channel) -> Result<&str> {
+    match channel {
+        Channel::TextChannel { id, .. } => Ok(id),
+        _ => Err(create_error!(FailedValidation {
+            error: "只有服务器频道能开启组网".to_string()
+        })),
+    }
+}
+
+/// Enable networking on a channel (ManageChannel required).
+#[put("/channels/<target>/mesh", data = "<data>")]
+pub async fn enable_mesh(
     db: &State<Database>,
-    amqp: &State<AMQP>,
     user: User,
-    data: Json<CreateRoom>,
-) -> Result<Json<RoomView>> {
-    let store = store(db)?;
-    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
-    rooms.create(&user, data.into_inner()).await.map(Json).map_err(invalid)
+    target: Reference<'_>,
+    data: Json<EnableMeshBody>,
+) -> Result<Json<MeshInfo>> {
+    let channel = channel_with_permission(db, &user, target, ChannelPermission::ManageChannel).await?;
+    let server = match &channel {
+        Channel::TextChannel { server, .. } => server.clone(),
+        _ => return Err(create_error!(FailedValidation { error: "只有服务器频道能开启组网".to_string() })),
+    };
+    let mesh = crate::mesh::Mesh { store: &store(db)?, db };
+    mesh.enable(&user, &server, server_channel_id(&channel)?, data.into_inner().region)
+        .await
+        .map(Json)
+        .map_err(invalid)
 }
 
-#[get("/rooms/<target>")]
-pub async fn get_room(
+/// Disable networking on a channel (server owner or admin; checked inside).
+#[delete("/channels/<target>/mesh")]
+pub async fn disable_mesh(
     db: &State<Database>,
-    amqp: &State<AMQP>,
     user: User,
-    target: &str,
-) -> Result<Json<RoomView>> {
-    let store = store(db)?;
-    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
-    rooms.get(&user, target).await.map(Json).map_err(invalid)
-}
-
-#[delete("/rooms/<target>")]
-pub async fn close_room(
-    db: &State<Database>,
-    amqp: &State<AMQP>,
-    user: User,
-    target: &str,
+    target: Reference<'_>,
 ) -> Result<Json<&'static str>> {
-    let store = store(db)?;
-    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
-    rooms.close(&user, target).await.map_err(invalid)?;
+    let channel = channel_with_permission(db, &user, target, ChannelPermission::ManageChannel).await?;
+    let mesh = crate::mesh::Mesh { store: &store(db)?, db };
+    mesh.disable(&user, server_channel_id(&channel)?)
+        .await
+        .map_err(invalid)?;
     Ok(Json("ok"))
 }
 
-#[put("/rooms/<target>/members/@me", data = "<data>")]
-pub async fn join_room(
+/// Mesh info + member states for a channel (ViewChannel required).
+#[get("/channels/<target>/mesh")]
+pub async fn mesh_info(
     db: &State<Database>,
-    amqp: &State<AMQP>,
     user: User,
-    target: &str,
-    data: Option<Json<JoinBody>>,
-) -> Result<Json<RoomView>> {
-    let store = store(db)?;
-    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
-    let code = data.and_then(|d| d.into_inner().code);
-    rooms.join(&user, target, code.as_deref()).await.map(Json).map_err(invalid)
+    target: Reference<'_>,
+) -> Result<Json<MeshInfo>> {
+    let channel = channel_with_permission(db, &user, target, ChannelPermission::ViewChannel).await?;
+    let mesh = crate::mesh::Mesh { store: &store(db)?, db };
+    mesh.info(&user, server_channel_id(&channel)?)
+        .await
+        .map(Json)
+        .map_err(invalid)
 }
 
-#[delete("/rooms/<target>/members/@me")]
-pub async fn leave_room(
+/// Join bundle for the caller; assigns a free address on first use.
+#[get("/channels/<target>/mesh/bundle")]
+pub async fn mesh_bundle(
     db: &State<Database>,
-    amqp: &State<AMQP>,
     user: User,
-    target: &str,
+    target: Reference<'_>,
+) -> Result<Json<JoinBundle>> {
+    let channel = channel_with_permission(db, &user, target, ChannelPermission::ViewChannel).await?;
+    let mesh = crate::mesh::Mesh { store: &store(db)?, db };
+    mesh.join_bundle(&user, server_channel_id(&channel)?)
+        .await
+        .map(Json)
+        .map_err(invalid)
+}
+
+#[put("/channels/<target>/mesh/heartbeat", data = "<data>")]
+pub async fn mesh_heartbeat(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    data: Json<Heartbeat>,
 ) -> Result<Json<&'static str>> {
-    let store = store(db)?;
-    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
-    rooms.leave(&user, target).await.map_err(invalid)?;
+    let channel = channel_with_permission(db, &user, target, ChannelPermission::ViewChannel).await?;
+    let mesh = crate::mesh::Mesh { store: &store(db)?, db };
+    mesh.heartbeat(&user, server_channel_id(&channel)?, data.into_inner())
+        .await
+        .map_err(invalid)?;
     Ok(Json("ok"))
-}
-
-#[derive(rocket::serde::Deserialize, Default)]
-pub struct InviteBody {
-    #[serde(default)]
-    pub max_uses: Option<u32>,
-}
-
-#[post("/rooms/<target>/invites", data = "<data>")]
-pub async fn create_invite(
-    db: &State<Database>,
-    amqp: &State<AMQP>,
-    user: User,
-    target: &str,
-    data: Option<Json<InviteBody>>,
-) -> Result<Json<crate::rooms::RoomInvite>> {
-    let store = store(db)?;
-    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
-    let max_uses = data.and_then(|d| d.into_inner().max_uses);
-    rooms.invite(&user, target, max_uses).await.map(Json).map_err(invalid)
-}
-
-#[get("/rooms/invite/<code>")]
-pub async fn resolve_invite(
-    db: &State<Database>,
-    amqp: &State<AMQP>,
-    _user: User,
-    code: &str,
-) -> Result<Json<RoomView>> {
-    let store = store(db)?;
-    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
-    rooms.resolve_invite(code).await.map(Json).map_err(invalid)
-}
-
-// PUT so it does not collide with POST /rooms/<target>/invites.
-#[put("/rooms/join/<code>")]
-pub async fn join_with_code(
-    db: &State<Database>,
-    amqp: &State<AMQP>,
-    user: User,
-    code: &str,
-) -> Result<Json<RoomView>> {
-    let store = store(db)?;
-    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
-    rooms.join_with_code(&user, code).await.map(Json).map_err(invalid)
 }
 
 #[derive(rocket::serde::Deserialize)]
 pub struct SetIpBody {
-    ip: String,
+    pub ip: String,
 }
 
-#[patch("/rooms/<target>/members/@me", data = "<data>")]
-pub async fn set_my_ip(
+/// Pick a specific free host address inside the channel's /24.
+#[patch("/channels/<target>/mesh", data = "<data>")]
+pub async fn mesh_set_ip(
     db: &State<Database>,
-    amqp: &State<AMQP>,
     user: User,
-    target: &str,
+    target: Reference<'_>,
     data: Json<SetIpBody>,
-) -> Result<Json<RoomView>> {
-    let store = store(db)?;
-    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
-    rooms.set_my_ip(&user, target, &data.ip).await.map(Json).map_err(invalid)
-}
-
-/// What the launcher needs to join the room's network.
-#[get("/rooms/<target>/members/@me/join-bundle")]
-pub async fn join_bundle(
-    db: &State<Database>,
-    amqp: &State<AMQP>,
-    user: User,
-    target: &str,
-) -> Result<Json<revolt_rooms::model::JoinBundle>> {
-    let store = store(db)?;
-    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
-    rooms.join_bundle(&user, target).await.map(Json).map_err(invalid)
-}
-
-#[put("/rooms/<target>/members/@me/heartbeat", data = "<data>")]
-pub async fn heartbeat(
-    db: &State<Database>,
-    amqp: &State<AMQP>,
-    user: User,
-    target: &str,
-    data: Json<Heartbeat>,
-) -> Result<Json<&'static str>> {
-    let store = store(db)?;
-    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
-    rooms.heartbeat(&user, target, data.into_inner()).await.map_err(invalid)?;
-    Ok(Json("ok"))
+) -> Result<Json<MeshInfo>> {
+    let channel = channel_with_permission(db, &user, target, ChannelPermission::ViewChannel).await?;
+    let mesh = crate::mesh::Mesh { store: &store(db)?, db };
+    mesh.set_my_ip(&user, server_channel_id(&channel)?, &data.ip)
+        .await
+        .map(Json)
+        .map_err(invalid)
 }
 
 // ---------------------------------------------------------------------------
@@ -279,19 +244,12 @@ pub fn routes() -> Vec<rocket::Route> {
     routes![
         list_commands,
         create_interaction,
-        my_rooms,
-        public_rooms,
-        create_room,
-        get_room,
-        close_room,
-        join_room,
-        leave_room,
-        join_bundle,
-        heartbeat,
-        create_invite,
-        resolve_invite,
-        join_with_code,
-        set_my_ip,
+        enable_mesh,
+        disable_mesh,
+        mesh_info,
+        mesh_bundle,
+        mesh_heartbeat,
+        mesh_set_ip,
         runtime_manifest,
     ]
 }

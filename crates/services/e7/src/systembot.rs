@@ -151,42 +151,6 @@ pub async fn handle(
             out.push_str("\n任何人都能用 /node offer udp://ip:11010 --name 名字 --region cn 贡献社区节点；/node list 查看全部节点。");
             Ok(Ok(out))
         }
-        "room" => {
-            let rooms = crate::rooms::Rooms { store, db, amqp };
-            let action = data.option("action").and_then(|v| v.as_str()).unwrap_or("list");
-            let views = if action == "public" {
-                rooms.public_list().await
-            } else {
-                rooms.mine(requester).await
-            }
-            .map_err(invalid)?;
-            if views.is_empty() {
-                return Ok(Ok(if action == "public" {
-                    "还没有公开房间。去网页端「房间 → 创建房间」开一个吧。".into()
-                } else {
-                    "你还没有加入任何房间。".into()
-                }));
-            }
-            let mut out = String::new();
-            for v in views {
-                let scope = match &v.room.scope {
-                    crate::rooms::Scope::Public => "🌍 公开".to_string(),
-                    crate::rooms::Scope::Invite => "🔒 仅邀请".to_string(),
-                    crate::rooms::Scope::Server { server, .. } => format!("🖥️ 服务器 {server}"),
-                };
-                out.push_str(&format!(
-                    "• **{}** {} · {} · {} · {}/{} 人 · 节点 {}\n",
-                    v.room.name,
-                    v.room.id,
-                    v.node.kind.as_str(),
-                    scope,
-                    v.members.len(),
-                    v.room.max_members,
-                    v.node.name
-                ));
-            }
-            Ok(Ok(out))
-        }
         "node" => {
             let action = data.option("action").and_then(|v| v.as_str()).unwrap_or_default();
             let line = if action == "status" { "list".to_string() } else { format!("{action} {}", args()) };

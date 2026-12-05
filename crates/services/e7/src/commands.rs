@@ -95,23 +95,9 @@ const RUNTIME: ApplicationCommand = ApplicationCommand {
     admin_only: false,
 };
 
-const ROOM: ApplicationCommand = ApplicationCommand {
-    id: "room",
-    name: "room",
-    description: "房间：list 我加入的 / public 公开房间",
-    options: &[CommandOption {
-        name: "action",
-        description: "list / public",
-        kind: OptionType::String,
-        required: true,
-        choices: Some(&["list", "public"]),
-    }],
-    admin_only: false,
-};
-
 /// All commands owned by the system bot.
 pub fn all() -> &'static [ApplicationCommand] {
-    &[HELP, ROOM, NODE, RUNTIME]
+    &[HELP, NODE, RUNTIME]
 }
 
 /// Instance admins, from the env var `E7_ADMINS` (comma separated user ids).

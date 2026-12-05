@@ -14,7 +14,7 @@ pub mod admin;
 pub mod commands;
 pub mod crypto;
 pub mod reserved;
-pub mod rooms;
+pub mod mesh;
 pub mod store;
 pub mod routes;
 pub mod systembot;
