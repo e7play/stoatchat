@@ -385,6 +385,38 @@ impl<'a> Rooms<'a> {
         Ok(())
     }
 
+    /// Let a member pick a specific host address inside the room's /24 (must be free).
+    pub async fn set_my_ip(&self, user: &User, room_id: &str, ip: &str) -> Result<RoomView, String> {
+        let room = self.active_room(room_id).await?;
+        let mut network = self.network(&room).await?;
+        let key = member_key(&room.id, &user.id);
+        let mut member: RoomMember = self
+            .store
+            .get(COL_MEMBERS, &key)
+            .await?
+            .ok_or_else(|| "你还没有加入这个房间".to_string())?;
+        let subnet = network.subnet.as_deref().ok_or("这个房间没有固定网段")?;
+        let prefix = subnet.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or_default();
+        let host = ip.trim().trim_end_matches("/24");
+        let octets: Vec<u32> = host.split('.').filter_map(|o| o.parse::<u32>().ok()).collect();
+        if octets.len() != 4 || !host.starts_with(&prefix) {
+            return Err(format!("IP 必须在房间网段 {prefix}.0/24 内"));
+        }
+        let last = octets[3];
+        if !(2..=254).contains(&last) {
+            return Err("主机位必须在 2–254 之间".to_string());
+        }
+        if network.assigned.iter().any(|(u, i)| u != &user.id && i.as_str() == host) {
+            return Err(format!("{host} 已被其他成员占用"));
+        }
+        network.assigned.retain(|(u, _)| u != &user.id);
+        network.assigned.push((user.id.clone(), host.to_string()));
+        member.virtual_ip = Some(host.to_string());
+        self.store.put(COL_NETWORKS, &room.id, &network).await?;
+        self.store.put(COL_MEMBERS, &key, &member).await?;
+        self.view(&room).await
+    }
+
     /// Join by invite code (the code alone proves access; room id comes from the invite).
     pub async fn join_with_code(&self, user: &User, code: &str) -> Result<RoomView, String> {
         let invite: RoomInvite = self

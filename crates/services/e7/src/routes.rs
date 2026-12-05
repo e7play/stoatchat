@@ -220,6 +220,24 @@ pub async fn join_with_code(
     rooms.join_with_code(&user, code).await.map(Json).map_err(invalid)
 }
 
+#[derive(rocket::serde::Deserialize)]
+pub struct SetIpBody {
+    ip: String,
+}
+
+#[patch("/rooms/<target>/members/@me", data = "<data>")]
+pub async fn set_my_ip(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    target: &str,
+    data: Json<SetIpBody>,
+) -> Result<Json<RoomView>> {
+    let store = store(db)?;
+    let rooms = crate::rooms::Rooms { store: &store, db, amqp };
+    rooms.set_my_ip(&user, target, &data.ip).await.map(Json).map_err(invalid)
+}
+
 /// What the launcher needs to join the room's network.
 #[get("/rooms/<target>/members/@me/join-bundle")]
 pub async fn join_bundle(
@@ -273,6 +291,7 @@ pub fn routes() -> Vec<rocket::Route> {
         create_invite,
         resolve_invite,
         join_with_code,
+        set_my_ip,
         runtime_manifest,
     ]
 }
