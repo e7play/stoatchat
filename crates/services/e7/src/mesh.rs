@@ -93,10 +93,33 @@ pub struct MeshInfo {
     /// The caller's assigned address, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub my_ip: Option<String>,
+    /// Safety notice the client must show before the user confirms joining.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<Notice>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub body: Vec<String>,
+}
+
+pub fn safety_notice() -> Notice {
+    Notice {
+        title: "加入组网前请确认".into(),
+        body: vec![
+            "组网会把你的电脑和此频道当前在线的成员放进同一个虚拟局域网，他们将能访问你电脑上开放的服务。".into(),
+            "只在你信任的服务器里加入组网；恶意频道可能利用这一点扫描或攻击你的电脑。".into(),
+            "Linux 用户：加入前请确认 22（SSH）端口没有对外暴露，或已用防火墙限制来源。".into(),
+            "Windows 用户：加入前请确认 3389（远程桌面）端口已关闭或限制来源。".into(),
+            "加入后可随时在频道顶部状态条断开组网。".into(),
+        ],
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NodeSummary {
+    pub id: String,
     pub name: String,
     #[serde(rename = "type")]
     pub kind: ProviderType,
@@ -298,7 +321,10 @@ impl<'a> Mesh<'a> {
     }
 
     /// Join bundle for the caller; assigns a free address on first use.
-    pub async fn join_bundle(&self, user: &User, channel_id: &str) -> Result<JoinBundle, String> {
+    pub async fn join_bundle(&self, user: &User, channel_id: &str, confirmed: bool) -> Result<JoinBundle, String> {
+        if !confirmed {
+            return Err("加入组网前需要在频道顶部确认（已阅读安全提示）".into());
+        }
         let mesh = self.active(channel_id).await?;
         self.require_server_member(user, &mesh.server_id).await?;
         let node = self.node(&mesh).await?;
@@ -400,6 +426,33 @@ impl<'a> Mesh<'a> {
         self.info(user, channel_id).await
     }
 
+    /// UI info for a channel that may not have mesh enabled yet (200 + disabled instead of 400).
+    pub async fn info_or_disabled(&self, user: &User, channel_id: &str) -> Result<MeshInfo, String> {
+        let (channel, server) = self.server_of(channel_id).await?;
+        self.require_server_member(user, &server).await?;
+        match self.store.get::<MeshChannel>(COL_MESH, channel_id).await? {
+            Some(_) => self.info(user, channel_id).await,
+            None => Ok(MeshInfo {
+                channel_id: channel_id.to_string(),
+                server_id: server,
+                provider: ProviderType::Easytier,
+                region: std::env::var("E7_DEFAULT_REGION").unwrap_or_else(|_| "cn".into()),
+                status: "disabled".into(),
+                node: NodeSummary {
+                    id: String::new(),
+                    name: String::new(),
+                    kind: ProviderType::Easytier,
+                    region: String::new(),
+                    community: false,
+                    health: "unknown".into(),
+                },
+                members: Vec::new(),
+                my_ip: None,
+                notice: None,
+            }),
+        }
+    }
+
     /// UI info; any server member may look.
     pub async fn info(&self, user: &User, channel_id: &str) -> Result<MeshInfo, String> {
         let mesh = self.active(channel_id).await?;
@@ -424,6 +477,7 @@ impl<'a> Mesh<'a> {
             region: mesh.region.clone(),
             status: mesh.status.clone(),
             node: NodeSummary {
+                id: node.as_ref().map(|n| n.id.clone()).unwrap_or_default(),
                 name: node.as_ref().map(|n| n.name.clone()).unwrap_or_default(),
                 kind: node.as_ref().map(|n| n.kind).unwrap_or(ProviderType::Easytier),
                 region: node.as_ref().map(|n| n.region.clone()).unwrap_or_default(),
@@ -437,6 +491,7 @@ impl<'a> Mesh<'a> {
                 .iter()
                 .find(|m| m.user_id == user.id)
                 .and_then(|m| m.virtual_ip.clone()),
+            notice: Some(safety_notice()),
             members,
         })
     }
@@ -486,6 +541,7 @@ pub async fn list_nodes(store: &Store) -> Result<Vec<NodeSummary>, String> {
     Ok(nodes
         .into_iter()
         .map(|n| NodeSummary {
+            id: n.id,
             name: n.name,
             kind: n.kind,
             region: n.region,

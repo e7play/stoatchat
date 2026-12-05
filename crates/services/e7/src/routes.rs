@@ -191,6 +191,7 @@ pub async fn disable_mesh(
 }
 
 /// Mesh info + member states for a channel (ViewChannel required).
+/// Channels without mesh return 200 with status "disabled".
 #[get("/channels/<target>/mesh")]
 pub async fn mesh_info(
     db: &State<Database>,
@@ -199,22 +200,24 @@ pub async fn mesh_info(
 ) -> Result<Json<MeshInfo>> {
     let channel = channel_with_permission(db, &user, target, ChannelPermission::ViewChannel).await?;
     let mesh = crate::mesh::Mesh { store: &store(db)?, db };
-    mesh.info(&user, server_channel_id(&channel)?)
+    mesh.info_or_disabled(&user, server_channel_id(&channel)?)
         .await
         .map(Json)
         .map_err(invalid)
 }
 
 /// Join bundle for the caller; assigns a free address on first use.
-#[get("/channels/<target>/mesh/bundle")]
+/// Requires ?confirm=true: the client must show the safety notice and get an explicit click first.
+#[get("/channels/<target>/mesh/bundle?<confirm>")]
 pub async fn mesh_bundle(
     db: &State<Database>,
     user: User,
     target: Reference<'_>,
+    confirm: Option<bool>,
 ) -> Result<Json<JoinBundle>> {
     let channel = channel_with_permission(db, &user, target, ChannelPermission::ViewChannel).await?;
     let mesh = crate::mesh::Mesh { store: &store(db)?, db };
-    mesh.join_bundle(&user, server_channel_id(&channel)?)
+    mesh.join_bundle(&user, server_channel_id(&channel)?, confirm.unwrap_or(false))
         .await
         .map(Json)
         .map_err(invalid)
