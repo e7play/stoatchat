@@ -341,7 +341,7 @@ impl<'a> Rooms<'a> {
                     user_id: user.id.clone(),
                     role: "member".into(),
                     state: "joined".into(),
-                    virtual_ip: bundle.easytier.as_ref().and_then(|j| j.ipv4.clone()),
+                    virtual_ip: bundle.easytier.as_ref().and_then(|j| j.ipv4.as_deref()).map(|ip| ip.split('/').next().unwrap_or(ip).to_string()),
                     peer_info: None,
                     joined_at: now(),
                     last_seen: None,
