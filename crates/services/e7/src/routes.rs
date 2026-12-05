@@ -207,7 +207,14 @@ pub async fn mesh_info(
 }
 
 /// Join bundle for the caller; assigns a free address on first use.
-/// Requires ?confirm=true: the client must show the safety notice and get an explicit click first.
+/// Requires confirm=true: the client must show the safety notice and get an explicit click first.
+/// (The api wrapper drops query params on unknown GET routes, so the confirmed call is a PUT.)
+#[derive(rocket::serde::Deserialize)]
+pub struct ConfirmBody {
+    #[serde(default)]
+    pub confirm: bool,
+}
+
 #[get("/channels/<target>/mesh/bundle?<confirm>")]
 pub async fn mesh_bundle(
     db: &State<Database>,
@@ -218,6 +225,21 @@ pub async fn mesh_bundle(
     let channel = channel_with_permission(db, &user, target, ChannelPermission::ViewChannel).await?;
     let mesh = crate::mesh::Mesh { store: &store(db)?, db };
     mesh.join_bundle(&user, server_channel_id(&channel)?, confirm.unwrap_or(false))
+        .await
+        .map(Json)
+        .map_err(invalid)
+}
+
+#[put("/channels/<target>/mesh/bundle", data = "<data>")]
+pub async fn mesh_bundle_confirmed(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    data: Json<ConfirmBody>,
+) -> Result<Json<JoinBundle>> {
+    let channel = channel_with_permission(db, &user, target, ChannelPermission::ViewChannel).await?;
+    let mesh = crate::mesh::Mesh { store: &store(db)?, db };
+    mesh.join_bundle(&user, server_channel_id(&channel)?, data.confirm)
         .await
         .map(Json)
         .map_err(invalid)
@@ -277,6 +299,7 @@ pub fn routes() -> Vec<rocket::Route> {
         disable_mesh,
         mesh_info,
         mesh_bundle,
+        mesh_bundle_confirmed,
         mesh_heartbeat,
         mesh_set_ip,
         list_nodes,
