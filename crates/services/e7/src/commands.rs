@@ -74,6 +74,22 @@ const NODE: ApplicationCommand = ApplicationCommand {
     admin_only: false,
 };
 
+/// Same command for non-admins: the picker must not advertise management subcommands they cannot run.
+const NODE_ACTION_MEMBER: CommandOption = CommandOption {
+    name: "action",
+    description: "子命令：status / list / offer",
+    kind: OptionType::String,
+    required: true,
+    choices: Some(&["status", "list", "offer"]),
+};
+const NODE_MEMBER: ApplicationCommand = ApplicationCommand {
+    id: "node",
+    name: "node",
+    description: "组网节点：查看 / 贡献社区节点",
+    options: &[NODE_ACTION_MEMBER, NODE_ARGS],
+    admin_only: false,
+};
+
 const RUNTIME: ApplicationCommand = ApplicationCommand {
     id: "runtime",
     name: "runtime",
@@ -136,9 +152,11 @@ pub fn is_admin(user_id: &str) -> bool {
 
 /// Commands a user may see in a conversation with the system bot.
 pub fn visible(user_id: &str) -> Vec<&'static ApplicationCommand> {
+    let admin = is_admin(user_id);
     all()
         .iter()
-        .filter(|c| !c.admin_only || is_admin(user_id))
+        .filter(|c| !c.admin_only || admin)
+        .map(|c| if !admin && c.id == "node" { &NODE_MEMBER } else { c })
         .collect()
 }
 
