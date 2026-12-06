@@ -43,6 +43,33 @@ pub trait NetworkProvider: Send + Sync {
         Ok(None)
     }
 
+    /// Server-side view of several members at once (one control-plane round trip
+    /// for Headscale). Default: ask per member.
+    async fn members_status(
+        &self,
+        net: &NetworkHandle,
+        user_ids: &[String],
+    ) -> Result<Vec<(String, MemberStatus)>, String> {
+        let mut out = Vec::new();
+        for user_id in user_ids {
+            if let Some(status) = self.member_status(net, user_id).await? {
+                out.push((user_id.clone(), status));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Re-assert the isolation rules on the control plane (Headscale: regenerate the
+    /// ACL from the live rooms). No-op for providers without a control plane.
+    async fn sync_policy(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Periodic housekeeping (health loop): drop stale state on the control plane.
+    async fn reconcile(&self, _net: &NetworkHandle) -> Result<(), String> {
+        Ok(())
+    }
+
     /// New network secret; every member has to re-join.
     async fn rotate_secret(&self, net: &mut NetworkHandle) -> Result<(), String>;
 

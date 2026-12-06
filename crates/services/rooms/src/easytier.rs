@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::model::{
     hostname_for, now, EasyTierJoin, JoinBundle, NetworkHandle, Node, NodeHealth, ProviderType,
@@ -417,6 +416,7 @@ impl NetworkProvider for EasyTierProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
     async fn room_lifecycle() {

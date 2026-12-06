@@ -21,12 +21,15 @@ pub enum Command {
         region: String,
         pool: Option<String>,
     },
-    /// Admin: add a Headscale instance.
+    /// Admin: add a Headscale instance (our own control plane; never a user-supplied one).
     NodeAddHeadscale {
+        /// API url as the api server reaches it (compose: http://headscale:8080).
         url: String,
         api_key: String,
         name: String,
         region: String,
+        /// Client-facing --login-server (defaults to `url`).
+        login_server: Option<String>,
     },
     NodeList,
     NodeShow(String),
@@ -155,18 +158,27 @@ pub fn parse_node(rest: &str) -> Result<Command, String> {
                     pool: args.flag("pool").map(|s| s.to_string()),
                 }),
                 ProviderType::Headscale => {
+                    // Canonical (flag) form, like the other /node add commands:
+                    //   /node add headscale http://host:8080 --api-key <key> --name <名> --region cn [--login-server http://10.0.2.2:18081]
+                    // Convenience: the key may follow the url directly (it is the only other positional).
+                    // positional = ["headscale", <url>, (<key>)]
                     let url = positional
                         .get(1)
                         .cloned()
-                        .ok_or("usage: /node add headscale https://hs.example.com --api-key ...")?;
+                        .filter(|u| u.contains("://"))
+                        .ok_or("usage: /node add headscale http://host:8080 --api-key ... --name ... --region ...")?;
+                    let api_key = positional
+                        .get(2)
+                        .cloned()
+                        .or_else(|| args.flag("api-key").map(str::to_string))
+                        .filter(|k| !k.is_empty())
+                        .ok_or("missing --api-key")?;
                     Ok(Command::NodeAddHeadscale {
                         url,
-                        api_key: args
-                            .flag("api-key")
-                            .ok_or("missing --api-key")?
-                            .to_string(),
+                        api_key,
                         name: name()?,
                         region: region(args.flag("region").ok_or("missing --region")?)?,
+                        login_server: args.flag("login-server").filter(|s| !s.is_empty()).map(str::to_string),
                     })
                 }
             }
@@ -262,7 +274,7 @@ pub fn parse_runtime(rest: &str) -> Result<Command, String> {
 pub fn node_usage() -> String {
     "/node offer <udp://ip:11010> [--name ...] [--region cn|intl] [--bandwidth 100M]   提供社区节点（任何人）\n\
      /node add easytier <udp://...> [--pool 10.127.0.0/16] --name ... --region ...        官方节点\n\
-     /node add headscale https://... --api-key ... --name ... --region ...               Headscale 实例\n\
+     /node add headscale http://host:8080 --api-key ... --name ... --region ... [--login-server ...]  自建 Headscale\n\
      /node list | /node show <id> | /node test <id> | /node approve <id> | /node reject <id> [原因]\n\
      /node disable <id> | /node enable <id> | /node update <id> <addr...> | /node retire <id> | /node default <id>"
         .to_string()
@@ -295,6 +307,31 @@ mod tests {
         assert!(parse_node("offer 1.2.3.4:11010 --name x --region cn").is_err(), "needs scheme");
         assert!(matches!(parse_node("approve 01ABC -f").unwrap(), Command::NodeApprove { force: true, .. }));
         assert!(matches!(parse_node("test 01ABC --force").unwrap(), Command::NodeTest { force: true, .. }));
+    }
+
+    #[test]
+    fn parses_node_add_headscale() {
+        let flag_form = parse_node(
+            "add headscale http://headscale:8080 --api-key hskey-auth-abc --name 华东HS --region cn --login-server http://10.0.2.2:18081",
+        )
+        .unwrap();
+        assert_eq!(
+            flag_form,
+            Command::NodeAddHeadscale {
+                url: "http://headscale:8080".into(),
+                api_key: "hskey-auth-abc".into(),
+                name: "华东HS".into(),
+                region: "cn".into(),
+                login_server: Some("http://10.0.2.2:18081".into()),
+            }
+        );
+        // key as the second positional, no --login-server
+        let inline = parse_node("add hs http://127.0.0.1:18081 hskey-auth-xyz --name local --region CN").unwrap();
+        assert!(matches!(inline, Command::NodeAddHeadscale { ref api_key, ref login_server, ref region, .. } if api_key == "hskey-auth-xyz" && login_server.is_none() && region == "cn"));
+        assert!(parse_node("add headscale http://x --name a --region cn").is_err(), "api key required");
+        assert!(parse_node("add headscale --api-key k --name a --region cn").is_err(), "url required");
+        assert!(parse_node("add headscale http://x --api-key k --name a --region mars").is_err());
+        assert!(node_usage().contains("--login-server"));
     }
 
     #[test]

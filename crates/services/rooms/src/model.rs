@@ -72,6 +72,11 @@ pub struct Node {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
+    /// Headscale: the url the MEMBERS' clients use as `--login-server` (defaults to `url`).
+    /// Differs from `url` when the api reaches the control plane inside the compose
+    /// network (http://headscale:8080) while clients go through a public / VM-facing address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_server: Option<String>,
     #[serde(default)]
     pub community: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -106,6 +111,7 @@ impl Node {
             subnet_pool: Vec::new(),
             url: None,
             secret: None,
+            login_server: None,
             community: false,
             owner: None,
             status: NodeStatus::Approved,

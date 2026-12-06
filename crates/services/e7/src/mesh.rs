@@ -8,6 +8,7 @@ use std::sync::Arc;
 use mongodb::bson::doc;
 use revolt_database::{Database, User};
 use revolt_rooms::easytier::EasyTierProvider;
+use revolt_rooms::headscale::HeadscaleProvider;
 use revolt_rooms::model::{hostname_for, now, JoinBundle, NetworkHandle, Node, ProviderType};
 use revolt_rooms::pool::SubnetPool;
 use revolt_rooms::provider::NetworkProvider;
@@ -104,17 +105,20 @@ pub struct Notice {
     pub body: Vec<String>,
 }
 
-pub fn safety_notice() -> Notice {
-    Notice {
-        title: "加入组网前请确认".into(),
-        body: vec![
-            "组网会把你的电脑和此频道当前在线的成员放进同一个虚拟局域网，他们将能访问你电脑上开放的服务。".into(),
-            "只在你信任的服务器里加入组网；恶意频道可能利用这一点扫描或攻击你的电脑。".into(),
-            "Linux 用户：加入前请确认 22（SSH）端口没有对外暴露，或已用防火墙限制来源。".into(),
-            "Windows 用户：加入前请确认 3389（远程桌面）端口已关闭或限制来源。".into(),
-            "加入后可随时在频道顶部状态条断开组网。".into(),
-        ],
+/// Safety notice the client must show before the user confirms joining.
+pub fn safety_notice(provider: ProviderType) -> Notice {
+    let mut body = vec![
+        "组网会把你的电脑和此频道当前在线的成员放进同一个虚拟局域网，他们将能访问你电脑上开放的服务。".into(),
+        "只在你信任的服务器里加入组网；恶意频道可能利用这一点扫描或攻击你的电脑。".into(),
+        "Linux 用户：加入前请确认 22（SSH）端口没有对外暴露，或已用防火墙限制来源。".into(),
+        "Windows 用户：加入前请确认 3389（远程桌面）端口已关闭或限制来源。".into(),
+        "加入后可随时在频道顶部状态条断开组网。".into(),
+    ];
+    if provider == ProviderType::Headscale {
+        body.push("此频道使用 Tailscale：需要电脑上已安装 Tailscale 客户端；加入会把 Tailscale 切换到本站的控制服务器，断开后如要回到原来的 Tailscale 网络需重新登录。".into());
+        body.push("Tailscale 不转发局域网广播：靠「局域网游戏」自动发现房间的游戏，请改用成员列表里的 IP 直连。".into());
     }
+    Notice { title: "加入组网前请确认".into(), body }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -166,8 +170,22 @@ pub fn provider_for(node: &Node) -> Result<Box<dyn NetworkProvider>, String> {
                 .unwrap_or_else(|| "10.127.0.0/16".to_string());
             Ok(Box::new(EasyTierProvider::new(node.clone(), pool_for(&cidr)?)))
         }
-        ProviderType::Headscale => Err("Headscale 节点将在 P2 开放".into()),
+        // Our own Headscale control plane; the api key is decrypted here, never stored plain.
+        ProviderType::Headscale => {
+            let secret = node
+                .secret
+                .as_deref()
+                .ok_or("Headscale 节点没有 api key（用 /node add headscale 重新登记）")?;
+            let api_key = crate::crypto::decrypt(secret).ok_or("Headscale api key 无法解密（E7_SECRET_KEY 变了？）")?;
+            Ok(Box::new(HeadscaleProvider::new(node.clone(), api_key)?))
+        }
     }
+}
+
+/// Does the control plane of this node answer with the stored key? (Headscale: one authenticated call.)
+pub async fn probe_provider(node: &Node) -> Result<revolt_rooms::model::NodeHealth, String> {
+    let provider = provider_for(node)?;
+    Ok(provider.health().await)
 }
 
 pub async fn nodes_for_region(store: &Store, region: &str) -> Result<Vec<Node>, String> {
@@ -285,7 +303,7 @@ impl<'a> Mesh<'a> {
             ));
         }
         let provider = provider_for(&node)?;
-        let mut network = provider.create(channel_id, region_peers(&nodes)).await?;
+        let network = provider.create(channel_id, region_peers(&nodes)).await?;
         let mesh = MeshChannel {
             channel_id: channel_id.to_string(),
             server_id: server_id.to_string(),
@@ -306,10 +324,21 @@ impl<'a> Mesh<'a> {
         if !self.can_manage(user, &mesh.server_id).await? {
             return Err("只有服务器所有者能关闭组网".into());
         }
-        let node = self.node(&mesh).await?;
-        let provider = provider_for(&node)?;
-        let network = self.network(channel_id).await?;
-        provider.delete(network).await?;
+        // A retired node must not leave the channel stuck: drop our records even when the
+        // control plane can no longer be reached (its leftovers are cleaned up by /node retire).
+        let node = match self.node(&mesh).await {
+            Ok(node) => Some(node),
+            Err(error) => {
+                log::warn!("e7: disabling mesh {channel_id} without its node: {error}");
+                None
+            }
+        };
+        if let Some(node) = node {
+            let provider = provider_for(&node)?;
+            if let Ok(network) = self.network(channel_id).await {
+                provider.delete(network).await?;
+            }
+        }
         for member in self.members(channel_id).await? {
             self.store
                 .delete(COL_MESH_MEMBERS, &member_key(channel_id, &member.user_id))
@@ -470,6 +499,13 @@ impl<'a> Mesh<'a> {
             })
             .collect();
         members.sort_by(|a, b| a.user_id.cmp(&b.user_id));
+        // Headscale knows who is really registered / online: merge its view over the heartbeats
+        // (a member whose app crashed without a last heartbeat still shows the control plane's state).
+        if let Some(node) = node.as_ref().filter(|n| n.kind == ProviderType::Headscale) {
+            if let Err(error) = self.merge_server_status(node, channel_id, &mut members).await {
+                log::warn!("e7: headscale member status for {channel_id}: {error}");
+            }
+        }
         Ok(MeshInfo {
             channel_id: mesh.channel_id.clone(),
             server_id: mesh.server_id.clone(),
@@ -491,9 +527,33 @@ impl<'a> Mesh<'a> {
                 .iter()
                 .find(|m| m.user_id == user.id)
                 .and_then(|m| m.virtual_ip.clone()),
-            notice: Some(safety_notice()),
+            notice: Some(safety_notice(mesh.provider)),
             members,
         })
+    }
+
+    /// Overlays the control plane's view (online + assigned address) onto the member list.
+    async fn merge_server_status(
+        &self,
+        node: &Node,
+        channel_id: &str,
+        members: &mut [MeshMemberView],
+    ) -> Result<(), String> {
+        if members.is_empty() {
+            return Ok(());
+        }
+        let network = self.network(channel_id).await?;
+        let provider = provider_for(node)?;
+        let ids: Vec<String> = members.iter().map(|m| m.user_id.clone()).collect();
+        for (user_id, status) in provider.members_status(&network, &ids).await? {
+            if let Some(member) = members.iter_mut().find(|m| m.user_id == user_id) {
+                member.state = if status.online { "online" } else { "offline" }.to_string();
+                if status.virtual_ip.is_some() {
+                    member.virtual_ip = status.virtual_ip;
+                }
+            }
+        }
+        Ok(())
     }
 
     // -- helpers --------------------------------------------------------

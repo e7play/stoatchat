@@ -6,6 +6,7 @@
 
 pub mod commands;
 pub mod easytier;
+pub mod headscale;
 pub mod model;
 pub mod pool;
 pub mod provider;

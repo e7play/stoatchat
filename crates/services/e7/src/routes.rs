@@ -150,7 +150,8 @@ pub async fn enable_mesh(
     let body = data.into_inner();
     let provider = match body.provider.as_str() {
         "easytier" => revolt_rooms::model::ProviderType::Easytier,
-        "headscale" => revolt_rooms::model::ProviderType::Headscale,
+        // "tailscale" names the client; the backend is our Headscale control plane.
+        "headscale" | "tailscale" => revolt_rooms::model::ProviderType::Headscale,
         other => {
             return Err(create_error!(FailedValidation {
                 error: format!("未知后端 {other}（可选 easytier / headscale）")

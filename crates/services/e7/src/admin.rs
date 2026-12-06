@@ -120,13 +120,42 @@ pub async fn execute(
             api_key,
             name,
             region,
+            login_server,
         } => {
+            let existing: Vec<Node> = store.list(COL_PROVIDERS, doc! { "name": name.as_str() }).await?;
+            if !existing.is_empty() {
+                return Err(format!("节点名 **{}** 已存在，换一个名字", name));
+            }
             let mut node = Node::new_official(ProviderType::Headscale, name, region);
-            node.url = Some(url);
+            node.url = Some(revolt_rooms::headscale::normalize_base(&url)?);
+            node.login_server = match login_server {
+                Some(u) => Some(revolt_rooms::headscale::normalize_base(&u)?),
+                None => None,
+            };
             node.secret = Some(crypto::encrypt(&api_key));
+            // Verify the key right away so a typo never leaves a dead node behind. The key
+            // itself is never echoed back into the DM.
+            let health = crate::mesh::probe_provider(&node).await?;
+            if health.status == "unreachable" {
+                return Err(format!(
+                    "Headscale API 不可达，未保存：{}",
+                    health.error.unwrap_or_default()
+                ));
+            }
+            node.health = Some(health.clone());
+            node.tested_at = Some(now());
             let id = node.id.clone();
             store.put(COL_PROVIDERS, &id, &node).await?;
-            Ok(format!("已添加 Headscale 实例 **{}**（{}）ID：`{}`（API key 已加密保存，P2 接入）。", node.name, node.region, id))
+            let login = node.login_server.clone().unwrap_or_else(|| node.url.clone().unwrap_or_default());
+            Ok(format!(
+                "已添加 Headscale 实例 **{}**（{}）ID：`{}`，API 已验证（{}）。API key 已加密保存，不会回显。
+成员客户端的登录服务器：{}",
+                node.name,
+                node.region,
+                id,
+                health.latency_ms.map(|ms| format!("{ms}ms")).unwrap_or_else(|| "ok".into()),
+                login
+            ))
         }
         Command::NodeList => {
             let nodes: Vec<Node> = store.list(COL_PROVIDERS, doc! {}).await?;
@@ -167,15 +196,20 @@ pub async fn execute(
             if !registry::is_admin(&by.id) && node.owner.as_deref() != Some(by.id.as_str()) {
                 return Err("只能测试自己的节点".into());
             }
-            let health = easytier::probe(&node.peers).await;
-            // Discovery URLs (txt/srv/http) resolve to real hosts; geo must look at those.
-            let mut candidates = Vec::new();
-            for peer in &node.peers {
-                match easytier::resolve_candidates(peer).await {
-                    Ok(list) => candidates.extend(list),
-                    Err(_) => candidates.push(peer.clone()),
+            let (health, candidates) = if node.kind == ProviderType::Headscale {
+                (crate::mesh::probe_provider(&node).await?, vec![node.url.clone().unwrap_or_default()])
+            } else {
+                let health = easytier::probe(&node.peers).await;
+                // Discovery URLs (txt/srv/http) resolve to real hosts; geo must look at those.
+                let mut candidates = Vec::new();
+                for peer in &node.peers {
+                    match easytier::resolve_candidates(peer).await {
+                        Ok(list) => candidates.extend(list),
+                        Err(_) => candidates.push(peer.clone()),
+                    }
                 }
-            }
+                (health, candidates)
+            };
             let geo = geo_for(&candidates).await;
             let reachable = health.status != "unreachable";
             // -f: record the probe but mark as tested even when unreachable (public nodes the
@@ -184,7 +218,7 @@ pub async fn execute(
             let line = format!(
                 "{} · {} → {} {}{}",
                 node.name,
-                node.peers.join(", "),
+                if node.kind == ProviderType::Headscale { node.url.clone().unwrap_or_default() } else { node.peers.join(", ") },
                 health.status,
                 health.latency_ms.map(|m| format!(" {m}ms")).unwrap_or_default(),
                 geo.as_deref().map(|g| format!(" · IP 归属 {g}")).unwrap_or_default()
@@ -418,18 +452,28 @@ async fn geo_for(peers: &[String]) -> Option<String> {
     Some(format!("{country} {region} {city}").trim().to_string())
 }
 
-/// Every 5 minutes: probe approved EasyTier nodes; auto-disable after 3 failures.
+/// Every 5 minutes: probe approved nodes (EasyTier peers / Headscale API), auto-disable
+/// after 3 failures, and do the Headscale housekeeping (stale nodes, ACL re-sync).
 pub async fn health_loop(store: Store, db: Database, amqp: AMQP) {
     let mut interval = tokio::time::interval(Duration::from_secs(300));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
-        let nodes: Vec<Node> = match store.list(COL_PROVIDERS, doc! { "status": "approved", "type": "easytier" }).await {
+        let nodes: Vec<Node> = match store.list(COL_PROVIDERS, doc! { "status": "approved" }).await {
             Ok(n) => n,
             Err(_) => continue,
         };
         for mut node in nodes {
-            let health = easytier::probe(&node.peers).await;
+            let health = match node.kind {
+                ProviderType::Headscale => crate::mesh::probe_provider(&node).await.unwrap_or_else(|e| revolt_rooms::model::NodeHealth {
+                    status: "unreachable".into(),
+                    latency_ms: None,
+                    geo: None,
+                    checked_at: Some(now()),
+                    error: Some(e),
+                }),
+                ProviderType::Easytier => easytier::probe(&node.peers).await,
+            };
             let ok = health.status != "unreachable";
             node.health = Some(health);
             node.failures = if ok { 0 } else { node.failures + 1 };
@@ -445,7 +489,54 @@ pub async fn health_loop(store: Store, db: Database, amqp: AMQP) {
                 notify_owner(&db, &amqp, &node, &format!("你的社区节点「{}」连续 3 次探测失败，已自动停用。恢复后用 /node update 重新提交。", node.name)).await;
             }
         }
+        if let Err(error) = headscale_housekeeping(&store).await {
+            log::warn!("e7: headscale housekeeping: {error}");
+        }
     }
+}
+
+/// Headscale only: re-sync the room isolation ACL per instance and prune stale
+/// nodes of active rooms (twins from re-registrations, expired nodes).
+async fn headscale_housekeeping(store: &Store) -> Result<(), String> {
+    use crate::mesh::{provider_for, MeshChannel};
+    let meshes: Vec<MeshChannel> = store
+        .list(crate::store::COL_MESH, doc! { "status": "active", "provider": "headscale" })
+        .await?;
+    let mut synced: Vec<String> = Vec::new();
+    for mesh in &meshes {
+        // One broken room (retired node, lost network record) must not stop the others.
+        let node: Node = match store.get(COL_PROVIDERS, &mesh.node_id).await {
+            Ok(Some(node)) => node,
+            Ok(None) => {
+                log::warn!("e7: headscale housekeeping: mesh {} uses missing node {}", mesh.channel_id, mesh.node_id);
+                continue;
+            }
+            Err(error) => {
+                log::warn!("e7: headscale housekeeping: node {}: {error}", mesh.node_id);
+                continue;
+            }
+        };
+        if node.kind != ProviderType::Headscale {
+            continue;
+        }
+        let result: Result<(), String> = async {
+            let provider = provider_for(&node)?;
+            if !synced.contains(&node.id) {
+                provider.sync_policy().await?;
+                synced.push(node.id.clone());
+            }
+            let network = store
+                .get::<revolt_rooms::model::NetworkHandle>(crate::store::COL_NETWORKS, &mesh.channel_id)
+                .await?
+                .ok_or_else(|| format!("mesh {} has no network", mesh.channel_id))?;
+            provider.reconcile(&network).await
+        }
+        .await;
+        if let Err(error) = result {
+            log::warn!("e7: headscale housekeeping: mesh {}: {error}", mesh.channel_id);
+        }
+    }
+    Ok(())
 }
 
 /// Manifest for the launcher: all entries of a platform (plus every min_version).
