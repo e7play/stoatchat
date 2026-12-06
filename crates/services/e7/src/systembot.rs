@@ -149,6 +149,9 @@ pub async fn handle(
                 out.push_str(&format!("/{} — {}\n", cmd.name, cmd.description));
             }
             out.push_str("\n任何人都能用 /node offer udp://ip:11010 --name 名字 --region cn 贡献社区节点；/node list 查看全部节点。");
+            if crate::commands::is_admin(&requester.id) {
+                out.push_str("\n管理员：/links 配置实例品牌名与捐赠 / 反馈 / 源码链接，/runtime 管理客户端运行时。");
+            }
             Ok(Ok(out))
         }
         "node" => {
@@ -164,6 +167,14 @@ pub async fn handle(
             let line = format!("{action} {}", args());
             Ok(match revolt_rooms::commands::parse_runtime(&line) {
                 Ok(parsed) => run(parsed).await,
+                Err(usage) => Err(usage),
+            })
+        }
+        "links" => {
+            let action = data.option("action").and_then(|v| v.as_str()).unwrap_or_default();
+            let line = format!("{action} {}", args());
+            Ok(match crate::commands::parse_links(&line) {
+                Ok(parsed) => crate::config::apply(store, &parsed, requester).await,
                 Err(usage) => Err(usage),
             })
         }

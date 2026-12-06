@@ -176,6 +176,20 @@ pub async fn list_nodes(db: &State<Database>) -> Result<Json<Vec<crate::mesh::No
     crate::mesh::list_nodes(&store(db)?).await.map(Json).map_err(invalid)
 }
 
+/// Instance brand + configurable links for /app and the settings (public, no
+/// auth). Always answers, with the defaults, even when the database hiccups.
+#[get("/e7/config")]
+pub async fn instance_config(db: &State<Database>) -> Json<crate::config::PublicConfig> {
+    let config = match Store::new(db) {
+        Some(store) => crate::config::load(&store).await.unwrap_or_else(|error| {
+            log::warn!("e7: config: {error}");
+            Default::default()
+        }),
+        None => Default::default(),
+    };
+    Json(config.public())
+}
+
 /// Disable networking on a channel (server owner or admin; checked inside).
 #[delete("/channels/<target>/mesh")]
 pub async fn disable_mesh(
@@ -305,5 +319,6 @@ pub fn routes() -> Vec<rocket::Route> {
         mesh_set_ip,
         list_nodes,
         runtime_manifest,
+        instance_config,
     ]
 }

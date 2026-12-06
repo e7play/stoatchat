@@ -1,4 +1,5 @@
 //! Executes /node and /runtime commands against the store. Returns reply text.
+//! (/links is handled in `crate::config`.)
 
 use std::net::IpAddr;
 use std::time::Duration;

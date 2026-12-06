@@ -16,6 +16,8 @@ pub const COL_MESH: &str = "e7_meshes";
 pub const COL_MESH_MEMBERS: &str = "e7_mesh_members";
 pub const COL_RUNTIMES: &str = "e7_runtimes";
 pub const COL_RUNTIME_HISTORY: &str = "e7_runtimes_history";
+/// Single document (id `config`): instance brand + configurable links, see `crate::config`.
+pub const COL_SETTINGS: &str = "e7_settings";
 
 #[derive(Clone)]
 pub struct Store {

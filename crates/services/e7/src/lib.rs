@@ -12,6 +12,7 @@ extern crate rocket;
 
 pub mod admin;
 pub mod commands;
+pub mod config;
 pub mod crypto;
 pub mod reserved;
 pub mod mesh;
