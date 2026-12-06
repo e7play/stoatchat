@@ -40,8 +40,16 @@ COPY crates/services/gifbox/Cargo.toml ./crates/services/gifbox/
 COPY crates/daemons/crond/Cargo.toml ./crates/daemons/crond/
 COPY crates/daemons/pushd/Cargo.toml ./crates/daemons/pushd/
 COPY crates/daemons/voice-ingress/Cargo.toml ./crates/daemons/voice-ingress/
+# e7: workspace members added by this fork (library crates linked into delta); the list above must cover every member in Cargo.toml
+COPY crates/services/e7/Cargo.toml ./crates/services/e7/
+COPY crates/services/rooms/Cargo.toml ./crates/services/rooms/
+# e7: build-image-layer.sh stubs only the upstream crates; our two are libraries, so an empty lib.rs each is enough for the dependency build
+RUN mkdir -p crates/services/e7/src crates/services/rooms/src && \
+    touch crates/services/e7/src/lib.rs crates/services/rooms/src/lib.rs
 RUN sh /tmp/build-image-layer.sh deps
 
 # Build all apps
 COPY crates ./crates
+# e7: make sure our crates are recompiled now that the real sources replaced the stubs (same reason as the touch list in build-image-layer.sh)
+RUN find crates/services/e7/src crates/services/rooms/src -type f -exec touch -am {} +
 RUN sh /tmp/build-image-layer.sh apps

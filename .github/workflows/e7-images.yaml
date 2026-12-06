@@ -1,0 +1,147 @@
+name: e7 images
+
+# Builds the e7 images from this fork's `e7` branch and pushes them to GHCR:
+#   ghcr.io/<owner>/e7/base:<sha>                 build stage of ./Dockerfile (rust toolchain + compiled workspace, large)
+#   ghcr.io/<owner>/e7/<svc>:{<sha>,latest,<tag>} the 8 service images below (distroless + one binary from base)
+# Tags: <sha> = full commit sha (every run); latest = branch pushes; <tag> = the e7-v* tag name.
+# Server side (docs/deployment.md §3.4): E7_IMAGE_PREFIX=ghcr.io/<owner>/e7  E7_IMAGE_TAG=<sha|latest>
+#
+# GitHub-hosted runners are small (2-4 vCPU, 7-16 GB RAM) and the base image does fat-LTO links of
+# 8 binaries: the repository variable CARGO_BUILD_JOBS (default 2 here) bounds how many rustc / link
+# jobs run at once. Raise it on a bigger runner; if the base job is OOM-killed anyway, use a larger runner.
+
+on:
+  push:
+    branches: [e7]
+    tags: ["e7-v*"]
+  workflow_dispatch:
+    inputs:
+      multiarch:
+        description: Also build linux/arm64 (the base image cross-compiles; roughly doubles the build time)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: e7-images-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  PLATFORMS: ${{ (github.event_name == 'workflow_dispatch' && inputs.multiarch) && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+
+jobs:
+  base:
+    name: base image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # GHCR only accepts lowercase image names; github.repository_owner may contain uppercase letters
+      - name: Lowercase owner
+        id: owner
+        run: echo "name=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Docker meta
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ steps.owner.outputs.name }}/e7/base
+          flavor: latest=false
+          tags: |
+            type=sha,format=long,prefix=
+            type=raw,value=latest,enable=${{ github.ref_type == 'branch' }}
+            type=ref,event=tag
+
+      # The dependency layer is expensive (~1 h on a hosted runner); cache it in GHCR so that
+      # commits which do not touch Cargo.toml / Cargo.lock / member manifests skip it.
+      - name: Build and push base image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            CARGO_BUILD_JOBS=${{ vars.CARGO_BUILD_JOBS || '2' }}
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ steps.owner.outputs.name }}/e7/base:buildcache
+          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ steps.owner.outputs.name }}/e7/base:buildcache,mode=max
+
+  services:
+    name: ${{ matrix.name }}
+    needs: base
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # <image name as our compose files expect it> → <Dockerfile> (see deploy/docker-compose.*.yml)
+        include:
+          - name: api
+            dockerfile: crates/delta/Dockerfile
+          - name: events
+            dockerfile: crates/bonfire/Dockerfile
+          - name: file-server
+            dockerfile: crates/services/autumn/Dockerfile
+          - name: proxy
+            dockerfile: crates/services/january/Dockerfile
+          - name: gifbox
+            dockerfile: crates/services/gifbox/Dockerfile
+          - name: crond
+            dockerfile: crates/daemons/crond/Dockerfile
+          - name: pushd
+            dockerfile: crates/daemons/pushd/Dockerfile
+          - name: voice-ingress
+            dockerfile: crates/daemons/voice-ingress/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Lowercase owner
+        id: owner
+        run: echo "name=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Docker meta
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ steps.owner.outputs.name }}/e7/${{ matrix.name }}
+          flavor: latest=false
+          tags: |
+            type=sha,format=long,prefix=
+            type=raw,value=latest,enable=${{ github.ref_type == 'branch' }}
+            type=ref,event=tag
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            BASE_IMAGE=${{ env.REGISTRY }}/${{ steps.owner.outputs.name }}/e7/base:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,scope=${{ matrix.name }},mode=max
