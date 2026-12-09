@@ -145,3 +145,20 @@ jobs:
             BASE_IMAGE=${{ env.REGISTRY }}/${{ steps.owner.outputs.name }}/e7/base:${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,scope=${{ matrix.name }},mode=max
+
+  # After everything is pushed: poke Dokploy's deploy hook so the server redeploys on its own.
+  # Repository secret DOKPLOY_WEBHOOK_URL = Dokploy's "Deploy Hook" URL
+  # (https://<dokploy>/api/deploy?deployId=...). Without it this job is skipped.
+  deploy-hook:
+    needs: [services]
+    runs-on: ubuntu-latest
+    env:
+      HOOK: ${{ secrets.DOKPLOY_WEBHOOK_URL }}
+    steps:
+      - name: Trigger Dokploy deploy hook
+        if: ${{ env.HOOK != '' }}
+        run: |
+          set -euo pipefail
+          status=$(curl -sS -o /tmp/hook.out -w '%{http_code}' --retry 3 --retry-delay 10 --max-time 60 "$HOOK" || echo 000)
+          echo "deploy hook answered HTTP $status"; head -c 300 /tmp/hook.out; echo
+          case "$status" in 2*) echo "deploy triggered" ;; *) echo "::warning::deploy hook answered $status"; exit 1 ;; esac
