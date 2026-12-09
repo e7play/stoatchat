@@ -1,7 +1,7 @@
 use revolt_database::{util::reference::Reference, voice::{
     delete_voice_channel, get_user_voice_channel_in_server, remove_user_from_voice_channel,
     UserVoiceChannel, VoiceClient,
-}, Database, RemovalIntention, User, ValidatedTicket, Account};
+}, Database, RemovalIntention, User, ValidatedTicket, Account, AMQP};
 use revolt_models::v0;
 use revolt_result::{create_error, Result};
 use rocket::State;
@@ -16,6 +16,7 @@ use rocket_empty::EmptyResponse;
 pub async fn delete(
     db: &State<Database>,
     voice_client: &State<VoiceClient>,
+    amqp: &State<AMQP>,
     user: User,
     target: Reference<'_>,
     options: v0::OptionsServerDelete,
@@ -41,6 +42,9 @@ pub async fn delete(
             .await?;
         }
 
+        // e7: end every mesh network of this server first (best-effort).
+        revolt_e7::mesh::server_deleted(db, &server.id).await;
+
         server.delete(db).await
     } else {
         if let Some(channel_id) = get_user_voice_channel_in_server(&user.id, &server.id).await? {
@@ -62,7 +66,10 @@ pub async fn delete(
                 RemovalIntention::Leave,
                 options.leave_silently.unwrap_or_default(),
             )
-            .await
+            .await?;
+        // e7: leaving the server also leaves its mesh networks (best-effort).
+        revolt_e7::mesh::member_removed(db, amqp, &server.id, &user.id).await;
+        Ok(())
     }
     .map(|_| EmptyResponse)
 }

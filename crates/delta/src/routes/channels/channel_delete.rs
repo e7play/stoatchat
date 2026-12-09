@@ -72,6 +72,8 @@ pub async fn delete(
         }
         Channel::TextChannel { name, server, .. } => {
             permissions.throw_if_lacking_channel_permission(ChannelPermission::ManageChannel)?;
+            // e7: a mesh channel takes its network with it (best-effort).
+            revolt_e7::mesh::channel_deleted(db, channel.id()).await;
             channel.delete(db).await?;
 
             AuditLogEntryAction::ChannelDelete {

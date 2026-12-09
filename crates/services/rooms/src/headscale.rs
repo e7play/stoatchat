@@ -401,6 +401,8 @@ impl NetworkProvider for HeadscaleProvider {
             pool_cidr: None,
             peers: Vec::new(),
             assigned: Vec::new(),
+            epoch: 0,
+            rotated_at: None,
         })
     }
 
@@ -451,6 +453,18 @@ impl NetworkProvider for HeadscaleProvider {
                 })
             })
             .collect())
+    }
+
+    async fn prune_unknown(&self, net: &NetworkHandle, known_user_ids: &[String]) -> Result<(), String> {
+        let headscale_user = net.provider_ref.as_deref().ok_or("房间尚未在 Headscale 创建")?;
+        let nodes = self.list_nodes(Some(headscale_user)).await?;
+        for node in &nodes {
+            if !known_user_ids.iter().any(|user_id| node.belongs_to(user_id)) {
+                log::info!("e7: headscale dropping unknown node {} ({}) in room {}", node.name, node.id, net.room_id);
+                self.delete_node(&node.id).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Nothing shared to rotate: every node is dropped so each member has to
@@ -664,8 +678,17 @@ mod tests {
         assert_eq!(calls(&log, "DELETE", "/api/v1/node/2").len(), 1, "stale twin pruned");
         assert!(calls(&log, "DELETE", "/api/v1/node/1").is_empty(), "live node kept");
 
+        // A kick must take every node the member registered, not only the newest one.
+        provider.remove_member(&mut net, "U1").await.unwrap();
+        assert_eq!(calls(&log, "DELETE", "/api/v1/node/1").len(), 1, "live node of the kicked member deleted");
+        assert_eq!(calls(&log, "DELETE", "/api/v1/node/2").len(), 2, "twin of the kicked member deleted again (idempotent)");
+        provider.prune_unknown(&net, &["U1".into()]).await.unwrap();
+        assert_eq!(calls(&log, "DELETE", "/api/v1/node/1").len(), 1, "a node of a known member is never pruned");
+        provider.prune_unknown(&net, &["U2".into()]).await.unwrap();
+        assert_eq!(calls(&log, "DELETE", "/api/v1/node/1").len(), 2, "node no known member owns is dropped");
+
         provider.delete(net).await.unwrap();
-        assert_eq!(calls(&log, "DELETE", "/api/v1/node/1").len(), 1, "nodes drained before the user");
+        assert_eq!(calls(&log, "DELETE", "/api/v1/node/1").len(), 3, "nodes drained before the user (after the kick and the prune above)");
         assert_eq!(calls(&log, "DELETE", "/api/v1/user/7").len(), 1);
         assert_eq!(calls(&log, "PUT", "/api/v1/policy").len(), 2, "policy regenerated after delete");
 

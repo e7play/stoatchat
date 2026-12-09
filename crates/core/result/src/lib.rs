@@ -144,6 +144,12 @@ pub enum ErrorType {
     InSlowmode {
         retry_after: u64,
     },
+    // e7: mesh channel membership (crates/services/e7); the client reacts to these types.
+    NotServerMember,
+    MeshKicked,
+    MeshBanned,
+    SecretRotated,
+    MeshUnavailable,
 
     // ? Server related errors
     CantCreateServers,

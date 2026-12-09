@@ -454,7 +454,7 @@ async fn geo_for(peers: &[String]) -> Option<String> {
 }
 
 /// Every 5 minutes: probe approved nodes (EasyTier peers / Headscale API), auto-disable
-/// after 3 failures, and do the Headscale housekeeping (stale nodes, ACL re-sync).
+/// after 3 failures, then the mesh housekeeping (see crate::mesh::housekeeping).
 pub async fn health_loop(store: Store, db: Database, amqp: AMQP) {
     let mut interval = tokio::time::interval(Duration::from_secs(300));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -490,54 +490,10 @@ pub async fn health_loop(store: Store, db: Database, amqp: AMQP) {
                 notify_owner(&db, &amqp, &node, &format!("你的社区节点「{}」连续 3 次探测失败，已自动停用。恢复后用 /node update 重新提交。", node.name)).await;
             }
         }
-        if let Err(error) = headscale_housekeeping(&store).await {
-            log::warn!("e7: headscale housekeeping: {error}");
+        if let Err(error) = crate::mesh::housekeeping(&store, &db).await {
+            log::warn!("e7: mesh housekeeping: {error}");
         }
     }
-}
-
-/// Headscale only: re-sync the room isolation ACL per instance and prune stale
-/// nodes of active rooms (twins from re-registrations, expired nodes).
-async fn headscale_housekeeping(store: &Store) -> Result<(), String> {
-    use crate::mesh::{provider_for, MeshChannel};
-    let meshes: Vec<MeshChannel> = store
-        .list(crate::store::COL_MESH, doc! { "status": "active", "provider": "headscale" })
-        .await?;
-    let mut synced: Vec<String> = Vec::new();
-    for mesh in &meshes {
-        // One broken room (retired node, lost network record) must not stop the others.
-        let node: Node = match store.get(COL_PROVIDERS, &mesh.node_id).await {
-            Ok(Some(node)) => node,
-            Ok(None) => {
-                log::warn!("e7: headscale housekeeping: mesh {} uses missing node {}", mesh.channel_id, mesh.node_id);
-                continue;
-            }
-            Err(error) => {
-                log::warn!("e7: headscale housekeeping: node {}: {error}", mesh.node_id);
-                continue;
-            }
-        };
-        if node.kind != ProviderType::Headscale {
-            continue;
-        }
-        let result: Result<(), String> = async {
-            let provider = provider_for(&node)?;
-            if !synced.contains(&node.id) {
-                provider.sync_policy().await?;
-                synced.push(node.id.clone());
-            }
-            let network = store
-                .get::<revolt_rooms::model::NetworkHandle>(crate::store::COL_NETWORKS, &mesh.channel_id)
-                .await?
-                .ok_or_else(|| format!("mesh {} has no network", mesh.channel_id))?;
-            provider.reconcile(&network).await
-        }
-        .await;
-        if let Err(error) = result {
-            log::warn!("e7: headscale housekeeping: mesh {}: {error}", mesh.channel_id);
-        }
-    }
-    Ok(())
 }
 
 /// Manifest for the launcher: all entries of a platform (plus every min_version).

@@ -357,6 +357,8 @@ impl NetworkProvider for EasyTierProvider {
                 region_peers
             },
             assigned: Vec::new(),
+            epoch: 0,
+            rotated_at: Some(crate::model::now()),
         })
     }
 
@@ -398,6 +400,8 @@ impl NetworkProvider for EasyTierProvider {
 
     async fn rotate_secret(&self, net: &mut NetworkHandle) -> Result<(), String> {
         net.network_secret = nanoid::nanoid!(32);
+        net.epoch = net.epoch.wrapping_add(1);
+        net.rotated_at = Some(crate::model::now());
         Ok(())
     }
 
@@ -433,6 +437,8 @@ mod tests {
         let old = net.network_secret.clone();
         provider.rotate_secret(&mut net).await.unwrap();
         assert_ne!(net.network_secret, old);
+        assert_eq!(net.epoch, 1, "members recorded with the old epoch must re-join");
+        assert!(net.rotated_at.is_some());
         provider.delete(net).await.unwrap();
         assert_eq!(pool.allocate().unwrap(), "10.127.0.0/24", "subnet released");
         assert_eq!(probe(&["tcp://127.0.0.1:1".into()]).await.status, "unreachable");

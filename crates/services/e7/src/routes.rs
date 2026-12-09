@@ -11,12 +11,33 @@ use revolt_result::{create_error, Result};
 use revolt_rooms::model::{JoinBundle, RuntimeEntry};
 
 use crate::commands::{self, ApplicationCommand, InteractionRequest, InteractionResponse};
-use crate::mesh::{Heartbeat, MeshInfo};
+use crate::mesh::{Heartbeat, MeshError, MeshInfo};
 use crate::store::Store;
 use crate::systembot;
 
 fn invalid(error: String) -> revolt_result::Error {
     create_error!(FailedValidation { error })
+}
+
+/// For the calls a connected client keeps making (bundle / heartbeat): being refused at the
+/// route — no ViewChannel on this channel any more — means the same as being gone from the
+/// server, so it gets the same typed answer and the client disconnects.
+async fn channel_for_session(
+    db: &State<Database>,
+    user: &User,
+    target: Reference<'_>,
+) -> Result<Channel> {
+    channel_with_permission(db, user, target, ChannelPermission::ViewChannel)
+        .await
+        .map_err(|error| match error.error_type {
+            revolt_result::ErrorType::MissingPermission { .. } => create_error!(NotServerMember),
+            _ => error,
+        })
+}
+
+/// Mesh service errors keep their type (the client acts on `type`, see revolt_result).
+fn mesh_error(error: MeshError) -> revolt_result::Error {
+    error.into()
 }
 
 fn store(db: &State<Database>) -> Result<Store> {
@@ -237,12 +258,12 @@ pub async fn mesh_bundle(
     target: Reference<'_>,
     confirm: Option<bool>,
 ) -> Result<Json<JoinBundle>> {
-    let channel = channel_with_permission(db, &user, target, ChannelPermission::ViewChannel).await?;
+    let channel = channel_for_session(db, &user, target).await?;
     let mesh = crate::mesh::Mesh { store: &store(db)?, db };
     mesh.join_bundle(&user, server_channel_id(&channel)?, confirm.unwrap_or(false))
         .await
         .map(Json)
-        .map_err(invalid)
+        .map_err(mesh_error)
 }
 
 #[put("/channels/<target>/mesh/bundle", data = "<data>")]
@@ -252,12 +273,12 @@ pub async fn mesh_bundle_confirmed(
     target: Reference<'_>,
     data: Json<ConfirmBody>,
 ) -> Result<Json<JoinBundle>> {
-    let channel = channel_with_permission(db, &user, target, ChannelPermission::ViewChannel).await?;
+    let channel = channel_for_session(db, &user, target).await?;
     let mesh = crate::mesh::Mesh { store: &store(db)?, db };
     mesh.join_bundle(&user, server_channel_id(&channel)?, data.confirm)
         .await
         .map(Json)
-        .map_err(invalid)
+        .map_err(mesh_error)
 }
 
 #[put("/channels/<target>/mesh/heartbeat", data = "<data>")]
@@ -267,12 +288,74 @@ pub async fn mesh_heartbeat(
     target: Reference<'_>,
     data: Json<Heartbeat>,
 ) -> Result<Json<&'static str>> {
-    let channel = channel_with_permission(db, &user, target, ChannelPermission::ViewChannel).await?;
+    let channel = channel_for_session(db, &user, target).await?;
     let mesh = crate::mesh::Mesh { store: &store(db)?, db };
     mesh.heartbeat(&user, server_channel_id(&channel)?, data.into_inner())
         .await
-        .map_err(invalid)?;
+        .map_err(mesh_error)?;
     Ok(Json("ok"))
+}
+
+// Member management (owner / e7 admin): kick, ban for a while, unban. Each answers with
+// the refreshed MeshInfo so the client updates the member list without a second request.
+
+#[derive(rocket::serde::Deserialize)]
+pub struct BanBody {
+    /// How long the member may not join again; absent or 0 = permanent.
+    #[serde(default)]
+    pub minutes: Option<u64>,
+}
+
+/// Kick a member off the channel's network (they may join again).
+#[delete("/channels/<target>/mesh/members/<member>")]
+pub async fn mesh_kick(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    target: Reference<'_>,
+    member: Reference<'_>,
+) -> Result<Json<MeshInfo>> {
+    let channel = channel_with_permission(db, &user, target, ChannelPermission::ManageChannel).await?;
+    let mesh = crate::mesh::Mesh { store: &store(db)?, db };
+    mesh.kick(amqp, &user, server_channel_id(&channel)?, &member.id)
+        .await
+        .map(Json)
+        .map_err(invalid)
+}
+
+/// Ban a member from the channel's network for a while.
+#[put("/channels/<target>/mesh/members/<member>/ban", data = "<data>")]
+pub async fn mesh_ban(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    target: Reference<'_>,
+    member: Reference<'_>,
+    data: Json<BanBody>,
+) -> Result<Json<MeshInfo>> {
+    let channel = channel_with_permission(db, &user, target, ChannelPermission::ManageChannel).await?;
+    let mesh = crate::mesh::Mesh { store: &store(db)?, db };
+    mesh.ban(amqp, &user, server_channel_id(&channel)?, &member.id, data.into_inner().minutes)
+        .await
+        .map(Json)
+        .map_err(invalid)
+}
+
+/// Lift a ban.
+#[delete("/channels/<target>/mesh/members/<member>/ban")]
+pub async fn mesh_unban(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    target: Reference<'_>,
+    member: Reference<'_>,
+) -> Result<Json<MeshInfo>> {
+    let channel = channel_with_permission(db, &user, target, ChannelPermission::ManageChannel).await?;
+    let mesh = crate::mesh::Mesh { store: &store(db)?, db };
+    mesh.unban(amqp, &user, server_channel_id(&channel)?, &member.id)
+        .await
+        .map(Json)
+        .map_err(invalid)
 }
 
 #[derive(rocket::serde::Deserialize)]
@@ -316,6 +399,9 @@ pub fn routes() -> Vec<rocket::Route> {
         mesh_bundle,
         mesh_bundle_confirmed,
         mesh_heartbeat,
+        mesh_kick,
+        mesh_ban,
+        mesh_unban,
         mesh_set_ip,
         list_nodes,
         runtime_manifest,

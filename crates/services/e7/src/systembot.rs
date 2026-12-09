@@ -105,6 +105,14 @@ pub async fn send_text(
     Ok(())
 }
 
+/// Best-effort direct message from the system bot (nothing happens when the user is gone).
+pub async fn notify(db: &Database, amqp: &AMQP, user_id: &str, text: String) {
+    let Ok(user) = db.fetch_user(user_id).await else { return };
+    let Ok(system) = ensure(db).await else { return };
+    let Ok(channel) = dm_channel(db, &system, &user).await else { return };
+    let _ = send_text(db, amqp, &system, &channel, text).await;
+}
+
 /// Called when a user became friends with the system bot: greet them.
 pub async fn on_friend_added(db: &Database, amqp: &AMQP, user: &User) -> Result<()> {
     let system = ensure(db).await?;

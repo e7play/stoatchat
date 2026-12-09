@@ -70,6 +70,13 @@ pub trait NetworkProvider: Send + Sync {
         Ok(())
     }
 
+    /// Control plane only: delete everything in this room that belongs to none of
+    /// `known_user_ids`. Our clients always register as the member's hostname, so an
+    /// unknown node is someone running a client of their own with a leaked credential.
+    async fn prune_unknown(&self, _net: &NetworkHandle, _known_user_ids: &[String]) -> Result<(), String> {
+        Ok(())
+    }
+
     /// New network secret; every member has to re-join.
     async fn rotate_secret(&self, net: &mut NetworkHandle) -> Result<(), String>;
 

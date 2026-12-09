@@ -166,6 +166,12 @@ pub struct NetworkHandle {
     /// user_id -> virtual ip (without prefix), EasyTier only.
     #[serde(default)]
     pub assigned: Vec<(String, String)>,
+    /// EasyTier: bumped by rotate_secret; a member record with an older epoch must re-join.
+    #[serde(default)]
+    pub epoch: u32,
+    /// EasyTier: when the secret was last rotated (input to the scheduled rotation in the health loop).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotated_at: Option<String>,
 }
 
 impl NetworkHandle {
@@ -308,6 +314,8 @@ mod tests {
             pool_cidr: None,
             peers: vec![],
             assigned: vec![],
+            epoch: 0,
+            rotated_at: None,
         };
         assert_eq!(net.assign_ip("a").as_deref(), Some("10.127.42.2"));
         assert_eq!(net.assign_ip("b").as_deref(), Some("10.127.42.3"));

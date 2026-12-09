@@ -45,6 +45,11 @@ impl IntoResponse for Error {
             ErrorType::AlreadyPinned => StatusCode::BAD_REQUEST,
             ErrorType::NotPinned => StatusCode::BAD_REQUEST,
             ErrorType::InSlowmode { retry_after: _ } => StatusCode::TOO_MANY_REQUESTS,
+            ErrorType::NotServerMember => StatusCode::FORBIDDEN,
+            ErrorType::MeshKicked => StatusCode::FORBIDDEN,
+            ErrorType::MeshBanned => StatusCode::FORBIDDEN,
+            ErrorType::SecretRotated => StatusCode::CONFLICT,
+            ErrorType::MeshUnavailable => StatusCode::NOT_FOUND,
 
             ErrorType::CantCreateServers => StatusCode::FORBIDDEN,
             ErrorType::UnknownServer => StatusCode::NOT_FOUND,

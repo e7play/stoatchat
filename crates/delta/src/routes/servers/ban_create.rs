@@ -4,7 +4,7 @@ use revolt_database::{
         get_user_voice_channel_in_server, remove_user_from_voice_channel, UserVoiceChannel,
         VoiceClient,
     },
-    AuditLogEntryAction, Database, Message, RemovalIntention, ServerBan, User,
+    AuditLogEntryAction, Database, Message, RemovalIntention, ServerBan, User, AMQP,
 };
 use revolt_models::v0;
 use std::time::{Duration, SystemTime};
@@ -26,6 +26,7 @@ use crate::util::audit_log_reason::AuditLogReason;
 pub async fn ban(
     db: &State<Database>,
     voice_client: &State<VoiceClient>,
+    amqp: &State<AMQP>,
     user: User,
     audit_log_reason: AuditLogReason,
     server: Reference<'_>,
@@ -65,6 +66,8 @@ pub async fn ban(
         member
             .remove(db, &server, RemovalIntention::Ban, false)
             .await?;
+        // e7: take them off every mesh channel of this server (best-effort).
+        revolt_e7::mesh::member_removed(db, amqp, &server.id, &target.id).await;
 
         // If the member is in a voice channel while banned kick them from the voice channel
         if let Some(channel_id) = get_user_voice_channel_in_server(target.id, &server.id).await? {

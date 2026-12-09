@@ -4,7 +4,7 @@ use revolt_database::{
         get_user_voice_channel_in_server, remove_user_from_voice_channel, UserVoiceChannel,
         VoiceClient,
     },
-    AuditLogEntryAction, Database, RemovalIntention, User,
+    AuditLogEntryAction, Database, RemovalIntention, User, AMQP,
 };
 use revolt_permissions::{calculate_server_permissions, ChannelPermission};
 use revolt_result::{create_error, Result};
@@ -21,6 +21,7 @@ use crate::util::audit_log_reason::AuditLogReason;
 pub async fn kick(
     db: &State<Database>,
     voice_client: &State<VoiceClient>,
+    amqp: &State<AMQP>,
     user: User,
     reason: AuditLogReason,
     server_id: Reference<'_>,
@@ -51,6 +52,8 @@ pub async fn kick(
     member
         .remove(db, &server, RemovalIntention::Kick, false)
         .await?;
+    // e7: take them off every mesh channel of this server (best-effort).
+    revolt_e7::mesh::member_removed(db, amqp, &server.id, &member.id.user).await;
 
     server.cleanup_managed_bot_role(db, &member.id.user).await?;
 

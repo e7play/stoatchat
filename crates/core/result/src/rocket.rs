@@ -47,6 +47,11 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::AlreadyPinned => Status::BadRequest,
             ErrorType::NotPinned => Status::BadRequest,
             ErrorType::InSlowmode { retry_after: _ } => Status::TooManyRequests,
+            ErrorType::NotServerMember => Status::Forbidden,
+            ErrorType::MeshKicked => Status::Forbidden,
+            ErrorType::MeshBanned => Status::Forbidden,
+            ErrorType::SecretRotated => Status::Conflict,
+            ErrorType::MeshUnavailable => Status::NotFound,
             ErrorType::InvalidFlagValue => Status::BadRequest,
 
             ErrorType::CantCreateServers => Status::Forbidden,

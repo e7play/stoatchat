@@ -386,6 +386,17 @@ pub enum EventV1 {
         started_at: Option<Timestamp>,
         ended: bool,
     },
+    // e7 (crates/services/e7): mesh channel events. Sent to a user's channel so the client
+    // reacts at once instead of on its next heartbeat.
+    /// The channel's EasyTier secret changed: re-join now.
+    MeshNetworkReset {
+        channel: String,
+    },
+    /// This user was taken off the channel's network (kicked, banned, or left the server).
+    MeshMembershipEnded {
+        channel: String,
+        banned: bool,
+    },
 }
 
 impl EventV1 {
