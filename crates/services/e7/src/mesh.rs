@@ -415,6 +415,12 @@ impl<'a> Mesh<'a> {
             ));
         }
         let provider = provider_for(&node)?;
+        // Re-configuring a channel that already has a network (node / provider / region changed,
+        // saved from the channel settings): retire the old one first, otherwise its control-plane
+        // objects (Headscale user + ACL entry) or EasyTier subnet stay behind.
+        if self.store.get::<MeshChannel>(COL_MESH, channel_id).await?.is_some() {
+            self.teardown(channel_id).await?;
+        }
         let network = provider.create(channel_id, region_peers(&nodes)).await?;
         let mesh = MeshChannel {
             channel_id: channel_id.to_string(),
@@ -762,25 +768,30 @@ impl<'a> Mesh<'a> {
         self.require_server_member(user, &server).await?;
         match self.store.get::<MeshChannel>(COL_MESH, channel_id).await? {
             Some(_) => self.info(user, channel_id).await,
-            None => Ok(MeshInfo {
-                channel_id: channel_id.to_string(),
-                server_id: server,
-                provider: ProviderType::Easytier,
-                region: std::env::var("E7_DEFAULT_REGION").unwrap_or_else(|_| "cn".into()),
-                status: "disabled".into(),
-                node: NodeSummary {
-                    id: String::new(),
-                    name: String::new(),
-                    kind: ProviderType::Easytier,
-                    region: String::new(),
-                    community: false,
-                    health: "unknown".into(),
-                },
-                members: Vec::new(),
-                my_ip: None,
-                notice: None,
-                can_manage: false,
-            }),
+            None => {
+                // Owner / e7 admin even before the first enable, so the UI can offer the button
+                // from this response alone.
+                let can_manage = self.can_manage(user, &server).await.unwrap_or(false);
+                Ok(MeshInfo {
+                    channel_id: channel_id.to_string(),
+                    server_id: server,
+                    provider: ProviderType::Easytier,
+                    region: std::env::var("E7_DEFAULT_REGION").unwrap_or_else(|_| "cn".into()),
+                    status: "disabled".into(),
+                    node: NodeSummary {
+                        id: String::new(),
+                        name: String::new(),
+                        kind: ProviderType::Easytier,
+                        region: String::new(),
+                        community: false,
+                        health: "unknown".into(),
+                    },
+                    members: Vec::new(),
+                    my_ip: None,
+                    notice: None,
+                    can_manage,
+                })
+            }
         }
     }
 
@@ -1046,7 +1057,15 @@ pub async fn housekeeping(store: &Store, db: &Database) -> Result<(), String> {
                     if since < rotate_after {
                         return Ok(());
                     }
-                    let online = service.members(&mesh.channel_id).await?.iter().filter(|m| m.is_live()).count();
+                    // Only people count: a service (headless bot, e.g. a game server) is online
+                    // 24/7 and re-joins on its own, so it must not keep the rotation waiting.
+                    let mut online = 0;
+                    for member in service.members(&mesh.channel_id).await?.iter().filter(|m| m.is_live()) {
+                        let is_bot = db.fetch_user(&member.user_id).await.map(|u| u.bot.is_some()).unwrap_or(false);
+                        if !is_bot {
+                            online += 1;
+                        }
+                    }
                     if online > 0 && since < rotate_force {
                         log::info!("e7: rotation of {} deferred, {online} member(s) online", mesh.channel_id);
                         return Ok(());
