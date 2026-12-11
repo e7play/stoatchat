@@ -80,6 +80,8 @@ pub async fn web() -> Rocket<Build> {
         if let Err(error) = store.init().await {
             log::error!("e7 store init failed: {error}");
         }
+        // e7: one-time — friends of the pre-migration @systembot are told to re-add it.
+        revolt_e7::systembot::migrate_legacy(&store, &db, &amqp).await;
         tokio::spawn(revolt_e7::admin::health_loop(store, db.clone(), amqp.clone()));
     }
 

@@ -1,14 +1,22 @@
 //! The official @systembot: a bot that lives in DMs only, is added as a
 //! friend (auto-accepted) and is the single entry point for platform admin.
 
+use mongodb::bson::doc;
 use revolt_database::util::idempotency::IdempotencyKey;
 use revolt_database::{Bot, BotInformation, Channel, Database, Message, PartialUser, User, AMQP};
 use revolt_models::v0::{self, UserBadges};
 use revolt_result::{create_error, Result};
 use ulid::Ulid;
 
-/// Fixed id so the client and the server can recognise it without a lookup.
-pub const SYSTEMBOT_ID: &str = "01K7E7E7E7E7E7E7E7E7E7E7E7";
+use crate::store::Store;
+
+/// @systembot lives on upstream's system account (fe9dc288 "codify system user"): one
+/// identity for system messages, platform DMs and our admin commands, and the permission
+/// logic already treats it as privileged.
+pub const SYSTEMBOT_ID: &str = v0::SYSTEM_USER_ID;
+/// Where @systembot lived before that (our own fixed id). Renamed to free the username;
+/// kept so the old DMs stay readable.
+pub const LEGACY_SYSTEMBOT_ID: &str = "01K7E7E7E7E7E7E7E7E7E7E7E7";
 pub const SYSTEMBOT_USERNAME: &str = "systembot";
 pub const SYSTEMBOT_DISPLAY_NAME: &str = "e7 管家";
 /// Fixed discriminator so people can add it as "systembot#0001"; the friend
@@ -19,50 +27,100 @@ pub fn is_system(user: &User) -> bool {
     user.id == SYSTEMBOT_ID
 }
 
-/// Create the system bot on first start (idempotent).
+/// Make sure @systembot exists and is branded as ours (idempotent).
+///
+/// Upstream creates its system account lazily as "Stoat" — we brand it instead of
+/// creating our own, so there is one system identity per instance.
 pub async fn ensure(db: &Database) -> Result<User> {
-    if let Ok(user) = db.fetch_user(SYSTEMBOT_ID).await {
-        // Normalise an account created before the discriminator was fixed.
-        if user.discriminator != SYSTEMBOT_DISCRIMINATOR {
+    // Our pre-migration account still holds the username: free it, keep the history.
+    if let Ok(legacy) = db.fetch_user(LEGACY_SYSTEMBOT_ID).await {
+        if legacy.username == SYSTEMBOT_USERNAME {
             db.update_user(
-                SYSTEMBOT_ID,
+                LEGACY_SYSTEMBOT_ID,
                 &PartialUser {
-                    discriminator: Some(SYSTEMBOT_DISCRIMINATOR.to_string()),
+                    username: Some("systembot-legacy".to_string()),
+                    display_name: Some("e7 管家（旧账号，已停用）".to_string()),
                     ..Default::default()
                 },
                 Vec::new(),
             )
             .await?;
+            log::info!("e7: renamed the legacy @systembot account ({LEGACY_SYSTEMBOT_ID}) to @systembot-legacy");
         }
-        return db.fetch_user(SYSTEMBOT_ID).await;
     }
 
-    let user = User::create(
-        db,
-        SYSTEMBOT_USERNAME.to_string(),
-        Some(SYSTEMBOT_ID.to_string()),
-        Some(PartialUser {
-            discriminator: Some(SYSTEMBOT_DISCRIMINATOR.to_string()),
-            display_name: Some(SYSTEMBOT_DISPLAY_NAME.to_string()),
-            badges: Some(UserBadges::System as i32),
-            bot: Some(BotInformation {
-                owner: SYSTEMBOT_ID.to_string(),
-            }),
+    let user = User::fetch_or_create_system(db).await?;
+    if user.username != SYSTEMBOT_USERNAME
+        || user.discriminator != SYSTEMBOT_DISCRIMINATOR
+        || user.display_name.as_deref() != Some(SYSTEMBOT_DISPLAY_NAME)
+        || user.badges != Some(UserBadges::System as i32)
+        || user.bot.is_none()
+    {
+        db.update_user(
+            SYSTEMBOT_ID,
+            &PartialUser {
+                username: Some(SYSTEMBOT_USERNAME.to_string()),
+                discriminator: Some(SYSTEMBOT_DISCRIMINATOR.to_string()),
+                display_name: Some(SYSTEMBOT_DISPLAY_NAME.to_string()),
+                badges: Some(UserBadges::System as i32),
+                bot: Some(BotInformation {
+                    owner: SYSTEMBOT_ID.to_string(),
+                }),
+                ..Default::default()
+            },
+            Vec::new(),
+        )
+        .await?;
+    }
+    // The bot record is what /bots/:id/commands and the client's bot UI key on.
+    if db.fetch_bot(SYSTEMBOT_ID).await.is_err() {
+        db.insert_bot(&Bot {
+            id: SYSTEMBOT_ID.to_string(),
+            owner: SYSTEMBOT_ID.to_string(),
+            token: nanoid::nanoid!(64),
             ..Default::default()
-        }),
-    )
-    .await?;
+        })
+        .await?;
+    }
+    db.fetch_user(SYSTEMBOT_ID).await
+}
 
-    db.insert_bot(&Bot {
-        id: SYSTEMBOT_ID.to_string(),
-        owner: SYSTEMBOT_ID.to_string(),
-        token: nanoid::nanoid!(64),
-        ..Default::default()
-    })
-    .await?;
-
-    log::info!("created @{SYSTEMBOT_USERNAME} ({SYSTEMBOT_ID})");
-    Ok(user)
+/// One-time move from the legacy account: everyone who had it as a friend gets a DM from
+/// the new @systembot asking them to add it again (their old DM stays readable under
+/// @systembot-legacy). Recorded in our settings collection so it runs once per instance.
+pub async fn migrate_legacy(store: &Store, db: &Database, amqp: &AMQP) {
+    const FLAG: &str = "systembot_legacy_notified";
+    match store.get::<serde_json::Value>(crate::store::COL_SETTINGS, FLAG).await {
+        Ok(Some(_)) => return,
+        Ok(None) => {}
+        Err(error) => return log::warn!("e7: systembot migration flag: {error}"),
+    }
+    let friends: Vec<mongodb::bson::Document> = store
+        .list(
+            "users",
+            doc! { "relations": { "$elemMatch": { "_id": LEGACY_SYSTEMBOT_ID, "status": "Friend" } } },
+        )
+        .await
+        .unwrap_or_default();
+    let mut told = 0;
+    for user in &friends {
+        let Some(id) = user.get_str("_id").ok() else { continue };
+        if id == SYSTEMBOT_ID || id == LEGACY_SYSTEMBOT_ID {
+            continue;
+        }
+        notify(
+            db,
+            amqp,
+            id,
+            "e7 管家已迁移到新的系统账号。请重新添加好友 **systembot** 继续使用管理命令；之前的聊天记录保留在 @systembot-legacy 下。".to_string(),
+        )
+        .await;
+        told += 1;
+    }
+    let _ = store
+        .put(crate::store::COL_SETTINGS, FLAG, &serde_json::json!({ "at": revolt_rooms::model::now(), "told": told }))
+        .await;
+    log::info!("e7: systembot migration: told {told} friend(s) of the legacy account");
 }
 
 /// DM channel between the system bot and a user (created on demand).

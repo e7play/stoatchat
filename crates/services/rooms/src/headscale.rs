@@ -551,10 +551,15 @@ mod tests {
         assert!(is_member_hostname("e7-u1-1", "U1"), "collision suffix");
         assert!(!is_member_hostname("e7-u10", "U1"), "not a suffix");
         assert!(!is_member_hostname("e7-u1-x", "U1"));
+        // Compared as parsed JSON: key order depends on serde_json features (preserve_order
+        // gets unified in when this crate is tested together with revolt-e7).
+        let policy: Value = serde_json::from_str(&acl_policy(&["e7-room-a".into(), "e7-room-b".into()])).unwrap();
         assert_eq!(
-            acl_policy(&["e7-room-a".into(), "e7-room-b".into()]),
-            // serde_json sorts object keys (no preserve_order feature)
-            r#"{"acls":[{"action":"accept","dst":["e7-room-a@:*"],"src":["e7-room-a@"]},{"action":"accept","dst":["e7-room-b@:*"],"src":["e7-room-b@"]}]}"#
+            policy,
+            json!({"acls": [
+                {"action": "accept", "src": ["e7-room-a@"], "dst": ["e7-room-a@:*"]},
+                {"action": "accept", "src": ["e7-room-b@"], "dst": ["e7-room-b@:*"]}
+            ]})
         );
         let expiry = iso8601_timestamp::Timestamp::parse(&key_expiration()).expect("rfc3339");
         assert!(std::time::SystemTime::from(expiry) > std::time::SystemTime::now());
@@ -654,7 +659,8 @@ mod tests {
         let mut net = provider.create("01ABC", vec![]).await.unwrap();
         assert_eq!(net.network_name, "e7-room-01abc");
         assert_eq!(net.provider_ref.as_deref(), Some("7"));
-        assert_eq!(calls(&log, "POST", "/api/v1/user")[0], r#"{"displayName":"e7 room 01ABC","name":"e7-room-01abc"}"#);
+        let created: Value = serde_json::from_str(&calls(&log, "POST", "/api/v1/user")[0]).unwrap();
+        assert_eq!(created, json!({"displayName": "e7 room 01ABC", "name": "e7-room-01abc"}));
         assert!(calls(&log, "PUT", "/api/v1/policy")[0].contains("e7-room-01abc@"), "isolation policy pushed");
 
         let bundle = provider.add_member(&mut net, "U1", "alice").await.unwrap();
