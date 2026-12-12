@@ -1,3 +1,5 @@
+> **e7 fork of [stoatchat/stoatchat](https://github.com/stoatchat/stoatchat).** Our changes live on the `e7` branch (`crates/services/e7`, `crates/services/rooms`, small hooks elsewhere). Source: <https://github.com/e7play/stoatchat> · Powered by Stoat · AGPL-3.0 · Third-party instance, not affiliated with the Stoat team. Upstream README follows.
+
 <div align="center">
 <h1>
   Stoat Backend

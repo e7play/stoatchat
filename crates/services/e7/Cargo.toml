@@ -3,6 +3,8 @@ name = "revolt-e7"
 version = "0.16.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
+repository = "https://github.com/e7play/stoatchat"
+authors = ["e7 contributors"]
 publish = false
 
 [dependencies]

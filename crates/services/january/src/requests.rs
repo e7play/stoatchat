@@ -435,7 +435,8 @@ impl Request {
                 if RE_USER_AGENT_SPOOFING_AS_DISCORD.is_match(&url_host_str) {
                     "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"
                 } else {
-                    "Mozilla/5.0 (compatible; January/2.0; +https://github.com/stoatchat/stoatchat)"
+                    // e7: the UA identifies the operator of this instance, with our source URL.
+                    "Mozilla/5.0 (compatible; January/2.0; e7; +https://github.com/e7play/stoatchat)"
                 },
             )
             .header("Accept-Language", "en-US,en;q=0.5")

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="x-apple-disable-message-reformatting">
+    <title>Reset your password</title>
+  </head>
+  <body style="margin:0; padding:0; background:#f7fafc; font-family:Helvetica,Arial,sans-serif; color:#000000;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f7fafc;">
+      <tr>
+        <td align="center" style="padding:40px 16px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%; max-width:600px;">
+            <tr>
+              <td style="font-size:24px; font-weight:700; line-height:30px; padding-bottom:24px;">{{brand}}</td>
+            </tr>
+            <tr>
+              <td style="background:#ffffff; border:1px solid #e2e8f0; border-radius:6px; padding:40px;">
+                <h1 style="margin:0 0 16px; font-size:28px; line-height:34px; font-weight:700;">Reset your password</h1>
+                <p style="margin:0 0 24px; font-size:16px; line-height:24px;">You requested a password reset for your {{brand}} account. If you did not perform this action you can safely ignore this email.</p>
+                <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">
+                  <tr>
+                    <td style="background:#0d6efd; border-radius:6px;">
+                      <a href="{{url}}" style="display:inline-block; padding:12px 24px; color:#ffffff; font-weight:700; text-decoration:none;">Reset password</a>
+                    </td>
+                  </tr>
+                </table>
+                <p style="margin:0; font-size:14px; line-height:20px; color:#718096;">Or paste this link into your browser:<br><a href="{{url}}" style="color:#0d6efd; word-break:break-all;">{{url}}</a></p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:24px 0; font-size:12px; line-height:18px; color:#718096; text-align:center;">
+                This email is intended for {{email}}.
+                {{#if brand_support_url}}Need help? <a href="{{brand_support_url}}" style="color:#0d6efd;">Contact {{brand}} support</a>.<br>{{/if}}
+                {{brand}} is a third-party instance powered by <a href="https://github.com/stoatchat" style="color:#0d6efd;">Stoat</a> (AGPL-3.0) and is not affiliated with the Stoat team.{{#if brand_source_url}} Source code: <a href="{{brand_source_url}}" style="color:#0d6efd; word-break:break-all;">{{brand_source_url}}</a>{{/if}}
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>

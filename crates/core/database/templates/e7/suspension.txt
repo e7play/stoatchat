@@ -1,0 +1,15 @@
+Your account has been suspended, for one or more reasons:
+{{list}}
+
+You will be able to use your account again in {{duration}} days.
+
+Further violations may result in a permanent ban depending on severity; please abide by the Community Guidelines{{#if brand_guidelines_url}} ({{{brand_guidelines_url}}}){{/if}}.
+
+Ban evasion is prohibited and will be dealt with accordingly.
+
+This email is intended for {{email}}.
+{{#if brand_support_url}}
+Need help? {{{brand_support_url}}}
+{{/if}}
+{{{brand}}} is a third-party instance powered by Stoat (AGPL-3.0) and is not affiliated with the Stoat team.{{#if brand_source_url}}
+Source code: {{{brand_source_url}}}{{/if}}

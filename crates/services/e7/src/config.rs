@@ -170,6 +170,17 @@ impl InstanceConfig {
     }
 }
 
+/// Hand the instance brand to the database crate's email templates
+/// (`core/database/templates/e7/`): name, support page, source code, guidelines.
+pub fn init_email_brand(config: &InstanceConfig) {
+    revolt_database::util::email::set_email_brand(revolt_database::util::email::EmailBrand {
+        name: config.brand_name().to_string(),
+        support_url: config.links.support.clone(),
+        source_url: config.links.source.clone(),
+        guidelines_url: config.links.legal.clone(),
+    });
+}
+
 /// Load the stored config (defaults when nothing was saved yet).
 pub async fn load(store: &Store) -> Result<InstanceConfig, String> {
     Ok(store
@@ -201,6 +212,8 @@ pub async fn apply(
     };
     if changed.is_some() {
         store.put(COL_SETTINGS, SETTINGS_ID, &config).await?;
+        // Emails pick up a renamed brand / new links without a restart.
+        init_email_brand(&config);
     }
     let mut reply = String::new();
     if let Some(note) = changed {

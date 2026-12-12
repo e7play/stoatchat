@@ -1,0 +1,10 @@
+You requested a password reset. If you did not perform this action you can safely ignore this email.
+
+Please navigate to: {{url}}
+
+This email is intended for {{email}}.
+{{#if brand_support_url}}
+Need help? {{{brand_support_url}}}
+{{/if}}
+{{{brand}}} is a third-party instance powered by Stoat (AGPL-3.0) and is not affiliated with the Stoat team.{{#if brand_source_url}}
+Source code: {{{brand_source_url}}}{{/if}}

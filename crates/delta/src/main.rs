@@ -82,6 +82,11 @@ pub async fn web() -> Rocket<Build> {
         }
         // e7: one-time — friends of the pre-migration @systembot are told to re-add it.
         revolt_e7::systembot::migrate_legacy(&store, &db, &amqp).await;
+        // e7: branded email templates (core/database/templates/e7) read the instance brand.
+        match revolt_e7::config::load(&store).await {
+            Ok(config) => revolt_e7::config::init_email_brand(&config),
+            Err(error) => log::warn!("e7: instance config unavailable, upstream email templates stay in use: {error}"),
+        }
         tokio::spawn(revolt_e7::admin::health_loop(store, db.clone(), amqp.clone()));
     }
 

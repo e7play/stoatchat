@@ -73,20 +73,33 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
 fn custom_openapi_spec() -> OpenApi {
     use revolt_rocket_okapi::revolt_okapi::openapi3::*;
 
+    // e7: the public API docs must describe this instance, not Stoat. Every value can be
+    // overridden by env; an unset / empty variable means "omitted" (or the default shown).
+    let env = |key: &str, default: &str| {
+        std::env::var(key)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| default.to_owned())
+    };
+    let brand = env("E7_BRAND_NAME", "E7 Play");
+    let brand = brand.as_str();
+
     let mut extensions = schemars::Map::new();
-    extensions.insert(
-        "x-logo".to_owned(),
-        json!({
-            "url": "https://stoat.chat/header.png",
-            "altText": "Stoat Header"
-        }),
-    );
+    if !env("E7_BRAND_LOGO_URL", "").is_empty() {
+        extensions.insert(
+            "x-logo".to_owned(),
+            json!({
+                "url": env("E7_BRAND_LOGO_URL", ""),
+                "altText": format!("{brand} header")
+            }),
+        );
+    }
 
     extensions.insert(
         "x-tagGroups".to_owned(),
         json!([
           {
-            "name": "Stoat",
+            "name": brand,
             "tags": [
               "Core"
             ]
@@ -167,13 +180,13 @@ fn custom_openapi_spec() -> OpenApi {
     OpenApi {
         openapi: OpenApi::default_version(),
         info: Info {
-            title: "Stoat API".to_owned(),
-            description: Some("Open source user-first chat platform.".to_owned()),
-            terms_of_service: Some("https://stoat.chat/terms".to_owned()),
+            title: format!("{brand} API"),
+            description: Some("Open source user-first chat platform (powered by Stoat).".to_owned()),
+            terms_of_service: (!env("E7_TERMS_URL", "").is_empty()).then(|| env("E7_TERMS_URL", "")),
             contact: Some(Contact {
-                name: Some("Stoat".to_owned()),
-                url: Some("https://stoat.chat".to_owned()),
-                email: Some("contact@stoat.chat".to_owned()),
+                name: Some(brand.to_owned()),
+                url: (!env("E7_APP_URL", "").is_empty()).then(|| env("E7_APP_URL", "")),
+                email: (!env("E7_CONTACT_EMAIL", "").is_empty()).then(|| env("E7_CONTACT_EMAIL", "")),
                 ..Default::default()
             }),
             license: Some(License {
@@ -187,41 +200,34 @@ fn custom_openapi_spec() -> OpenApi {
             version: env!("CARGO_PKG_VERSION").to_string(),
             ..Default::default()
         },
-        servers: vec![
-            Server {
-                url: "https://api.stoat.chat".to_owned(),
-                description: Some("Stoat Production".to_owned()),
-                ..Default::default()
-            },
-            Server {
-                url: "https://beta.stoat.chat/api".to_owned(),
-                description: Some("Stoat Beta".to_owned()),
-                ..Default::default()
-            },
-        ],
-        external_docs: Some(ExternalDocs {
-            url: "https://developers.stoat.chat".to_owned(),
-            description: Some("Stoat Developer Documentation".to_owned()),
+        servers: vec![Server {
+            // Relative by default: "try it out" hits the instance that serves the docs.
+            url: env("E7_API_SERVER_URL", "/"),
+            description: Some("This instance".to_owned()),
+            ..Default::default()
+        }],
+        external_docs: (!env("E7_DEVELOPER_DOCS_URL", "").is_empty()).then(|| ExternalDocs {
+            url: env("E7_DEVELOPER_DOCS_URL", ""),
+            description: Some(format!("{brand} Developer Documentation")),
             ..Default::default()
         }),
         extensions,
         tags: vec![
             Tag {
                 name: "Core".to_owned(),
-                description: Some(
-                    "Use in your applications to determine information about the Stoat node"
-                        .to_owned(),
-                ),
+                description: Some(format!(
+                    "Use in your applications to determine information about the {brand} node"
+                )),
                 ..Default::default()
             },
             Tag {
                 name: "User Information".to_owned(),
-                description: Some("Query and fetch users on Stoat".to_owned()),
+                description: Some(format!("Query and fetch users on {brand}")),
                 ..Default::default()
             },
             Tag {
                 name: "Direct Messaging".to_owned(),
-                description: Some("Direct message other users on Stoat".to_owned()),
+                description: Some(format!("Direct message other users on {brand}")),
                 ..Default::default()
             },
             Tag {
@@ -238,7 +244,7 @@ fn custom_openapi_spec() -> OpenApi {
             },
             Tag {
                 name: "Channel Information".to_owned(),
-                description: Some("Query and fetch channels on Stoat".to_owned()),
+                description: Some(format!("Query and fetch channels on {brand}")),
                 ..Default::default()
             },
             Tag {
@@ -268,7 +274,7 @@ fn custom_openapi_spec() -> OpenApi {
             },
             Tag {
                 name: "Server Information".to_owned(),
-                description: Some("Query and fetch servers on Stoat".to_owned()),
+                description: Some(format!("Query and fetch servers on {brand}")),
                 ..Default::default()
             },
             Tag {
@@ -304,7 +310,7 @@ fn custom_openapi_spec() -> OpenApi {
             Tag {
                 name: "Onboarding".to_owned(),
                 description: Some(
-                    "After signing up to Stoat, users must pick a unique username".to_owned(),
+                    format!("After signing up to {brand}, users must pick a unique username"),
                 ),
                 ..Default::default()
             },
@@ -316,7 +322,7 @@ fn custom_openapi_spec() -> OpenApi {
             Tag {
                 name: "Web Push".to_owned(),
                 description: Some(
-                    "Subscribe to and receive Stoat push notifications while offline".to_owned(),
+                    format!("Subscribe to and receive {brand} push notifications while offline"),
                 ),
                 ..Default::default()
             },
