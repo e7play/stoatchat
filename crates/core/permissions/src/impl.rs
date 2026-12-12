@@ -11,7 +11,17 @@ pub async fn calculate_user_permissions<P: PermissionQuery>(query: &mut P) -> Pe
     }
 
     if query.user_is_system().await {
-        return (UserPermission::Access as u64 + UserPermission::ViewProfile as u64).into();
+        // e7: @systembot lives on SYSTEM_USER_ID (with a bot record and auto-accepted
+        // friendships) so users can message it and run slash commands in its DM.
+        // A plain non-bot upstream system account stays view-only.
+        let mut permissions = UserPermission::Access as u64 + UserPermission::ViewProfile as u64;
+        if query.user_is_bot().await
+            && (matches!(query.user_relationship().await, RelationshipStatus::Friend)
+                || query.have_mutual_connection().await)
+        {
+            permissions += UserPermission::SendMessage as u64;
+        }
+        return permissions.into();
     }
 
     let mut permissions = 0_u64;

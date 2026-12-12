@@ -1,7 +1,7 @@
 use crate::{
     calculate_channel_permissions, calculate_user_permissions, ChannelPermission, ChannelType,
-    Override, PermissionQuery, RelationshipStatus, DEFAULT_PERMISSION_DIRECT_MESSAGE,
-    DEFAULT_PERMISSION_SERVER, DEFAULT_PERMISSION_VIEW_ONLY,
+    Override, PermissionQuery, RelationshipStatus, UserPermission,
+    DEFAULT_PERMISSION_DIRECT_MESSAGE, DEFAULT_PERMISSION_SERVER, DEFAULT_PERMISSION_VIEW_ONLY,
 };
 
 #[tokio::test]
@@ -536,5 +536,72 @@ async fn validate_channel_default_below_server_roles() {
             // no-op
         }
     }
+}
+
+#[tokio::test]
+async fn validate_system_bot_dm_permissions() {
+    struct Scenario {
+        is_bot: bool,
+        is_friend: bool,
+        mutual: bool,
+    }
+
+    #[async_trait]
+    impl PermissionQuery for Scenario {
+        async fn are_we_privileged(&mut self) -> bool { false }
+        async fn are_we_a_bot(&mut self) -> bool { false }
+        async fn are_the_users_same(&mut self) -> bool { false }
+        async fn user_relationship(&mut self) -> RelationshipStatus {
+            if self.is_friend { RelationshipStatus::Friend } else { RelationshipStatus::None }
+        }
+        async fn user_is_bot(&mut self) -> bool { self.is_bot }
+        async fn user_is_system(&mut self) -> bool { true }
+        async fn have_mutual_connection(&mut self) -> bool { self.mutual }
+        async fn are_we_server_owner(&mut self) -> bool { unreachable!() }
+        async fn are_we_a_member(&mut self) -> bool { unreachable!() }
+        async fn get_default_server_permissions(&mut self) -> u64 { unreachable!() }
+        async fn get_our_server_role_overrides(&mut self) -> Vec<Override> { unreachable!() }
+        async fn are_we_timed_out(&mut self) -> bool { unreachable!() }
+        async fn do_we_have_publish_overwrites(&mut self) -> bool { true }
+        async fn do_we_have_receive_overwrites(&mut self) -> bool { true }
+        async fn get_channel_type(&mut self) -> ChannelType { ChannelType::DirectMessage }
+        async fn get_default_channel_permissions(&mut self) -> Override { unreachable!() }
+        async fn get_our_channel_role_overrides(&mut self) -> Vec<Override> { unreachable!() }
+        async fn do_we_own_the_channel(&mut self) -> bool { unreachable!() }
+        async fn are_we_part_of_the_channel(&mut self) -> bool { true }
+        async fn set_recipient_as_user(&mut self) {}
+        async fn set_server_from_channel(&mut self) { unreachable!() }
+    }
+
+    // e7 @systembot (bot + friend): DM is writable for messages & slash commands.
+    let mut friend_bot = Scenario {
+        is_bot: true,
+        is_friend: true,
+        mutual: false,
+    };
+    let perms = calculate_user_permissions(&mut friend_bot).await;
+    assert!(perms.has_user_permission(UserPermission::SendMessage));
+    let dm_perms: u64 = calculate_channel_permissions(&mut friend_bot).await.into();
+    assert_eq!(dm_perms, *DEFAULT_PERMISSION_DIRECT_MESSAGE);
+
+    // e7 @systembot with an existing DM (mutual connection) is also writable.
+    let mut mutual_bot = Scenario {
+        is_bot: true,
+        is_friend: false,
+        mutual: true,
+    };
+    let dm_perms: u64 = calculate_channel_permissions(&mut mutual_bot).await.into();
+    assert_eq!(dm_perms, *DEFAULT_PERMISSION_DIRECT_MESSAGE);
+
+    // Plain upstream non-bot system account remains view-only even with a DM.
+    let mut plain_system = Scenario {
+        is_bot: false,
+        is_friend: true,
+        mutual: true,
+    };
+    let perms = calculate_user_permissions(&mut plain_system).await;
+    assert!(!perms.has_user_permission(UserPermission::SendMessage));
+    let dm_perms: u64 = calculate_channel_permissions(&mut plain_system).await.into();
+    assert_eq!(dm_perms, *DEFAULT_PERMISSION_VIEW_ONLY);
 }
 
